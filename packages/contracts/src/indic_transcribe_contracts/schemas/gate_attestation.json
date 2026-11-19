@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:indic-transcribe:schema:gate-attestation:1.0",
+  "title": "Data gate attestation",
+  "x-contract-version": "itcontracts/1.0",
+  "x-schema-version": "itdb.attestation/v1.0",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "itdb.attestation/v1.0"
+    },
+    "contract_version": {
+      "const": "itcontracts/1.0"
+    },
+    "status": {
+      "enum": [
+        "PASS",
+        "FAIL",
+        "UNVERIFIED"
+      ]
+    },
+    "model_family": {
+      "enum": [
+        "core",
+        "flex"
+      ]
+    },
+    "dataset_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "split_manifest_hashes": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "enum": [
+          "train",
+          "dev",
+          "test"
+        ]
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+      }
+    },
+    "audio_content_root": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "tokenizer_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "model_prompt_schema_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "qa_config_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "qa_code_commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,40}(?![\\s\\S])"
+    },
+    "feature_model_hashes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+      }
+    },
+    "invariants": {
+      "type": "object",
+      "properties": {
+        "schema_valid": {
+          "type": "boolean"
+        },
+        "no_duplicate_ids": {
+          "type": "boolean"
+        },
+        "audio_present_and_decodable": {
+          "type": "boolean"
+        },
+        "audio_finite_nonzero": {
+          "type": "boolean"
+        },
+        "audio_16k_mono": {
+          "type": "boolean"
+        },
+        "duration_within_hard_bounds": {
+          "type": "boolean"
+        },
+        "targets_nonempty_no_banned_tokens": {
+          "type": "boolean"
+        },
+        "mode_tuples_valid": {
+          "type": "boolean"
+        },
+        "native_digits_clean": {
+          "type": "boolean"
+        },
+        "tokenizer_zero_unk": {
+          "type": "boolean"
+        },
+        "tokenizer_fingerprint_matches": {
+          "type": "boolean"
+        },
+        "script_mode_consistent": {
+          "type": "boolean"
+        },
+        "exact_dedup_cross_split": {
+          "type": "boolean"
+        },
+        "split_metadata_complete": {
+          "type": "boolean"
+        },
+        "no_split_leakage": {
+          "type": "boolean"
+        },
+        "shard_counts_match": {
+          "type": "boolean"
+        },
+        "attestation_fresh": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schema_valid",
+        "no_duplicate_ids",
+        "audio_present_and_decodable",
+        "audio_finite_nonzero",
+        "audio_16k_mono",
+        "duration_within_hard_bounds",
+        "targets_nonempty_no_banned_tokens",
+        "mode_tuples_valid",
+        "native_digits_clean",
+        "tokenizer_zero_unk",
+        "tokenizer_fingerprint_matches",
+        "script_mode_consistent",
+        "exact_dedup_cross_split",
+        "split_metadata_complete",
+        "no_split_leakage",
+        "shard_counts_match",
+        "attestation_fresh"
+      ],
+      "additionalProperties": false
+    },
+    "warning_budgets": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "budget": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "observed": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "within": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "budget",
+          "observed",
+          "within"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "health_score": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "advisory_only": {
+          "const": true
+        }
+      },
+      "required": [
+        "value",
+        "advisory_only"
+      ],
+      "additionalProperties": false
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})(?![\\s\\S])"
+    },
+    "created_by": {
+      "type": "string",
+      "minLength": 1
+    },
+    "minimum_finetune_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([.\\-+][0-9A-Za-z.\\-+]+)?(?![\\s\\S])"
+    },
+    "contracts_dependency": {
+      "const": "indic-transcribe-contracts==1.0.3"
+    },
+    "contracts_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "pack_index_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "artifact_closure_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "final_json_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "export_profile": {
+      "enum": [
+        "internal",
+        "public"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "contract_version",
+    "status",
+    "model_family",
+    "dataset_hash",
+    "split_manifest_hashes",
+    "audio_content_root",
+    "tokenizer_hash",
+    "model_prompt_schema_hash",
+    "qa_config_hash",
+    "qa_code_commit",
+    "feature_model_hashes",
+    "invariants",
+    "warning_budgets",
+    "created_at",
+    "created_by",
+    "minimum_finetune_version",
+    "contracts_dependency",
+    "contracts_sha256"
+  ],
+  "additionalProperties": false
+}

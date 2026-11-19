@@ -1,0 +1,266 @@
+{
+  "contract_version": "itcontracts/1.0",
+  "languages": {
+    "core": [
+      "as",
+      "bn",
+      "brx",
+      "doi",
+      "gu",
+      "hi",
+      "kn",
+      "ks",
+      "kok",
+      "mai",
+      "ml",
+      "mni",
+      "mr",
+      "ne",
+      "or",
+      "pa",
+      "sa",
+      "sat",
+      "sd",
+      "ta",
+      "te",
+      "ur",
+      "en",
+      "bho",
+      "bhb"
+    ],
+    "flex": [
+      "as",
+      "bn",
+      "brx",
+      "doi",
+      "gu",
+      "hi",
+      "kn",
+      "ks",
+      "kok",
+      "mai",
+      "ml",
+      "mni",
+      "mr",
+      "ne",
+      "or",
+      "pa",
+      "sa",
+      "sat",
+      "sd",
+      "ta",
+      "te",
+      "ur",
+      "en",
+      "bho",
+      "bhb",
+      "hne",
+      "bgc"
+    ],
+    "registry_sha256": "89f7ef870eff19e3c33d2da8ac4c37cb50d6372bd4e01a04f0c3dc62824551f1"
+  },
+  "modes": {
+    "model_modes": {
+      "core": [
+        "native"
+      ],
+      "flex": [
+        "native",
+        "itn",
+        "romanized"
+      ]
+    },
+    "tuples": {
+      "itn": [
+        "true",
+        "false"
+      ],
+      "native": [
+        "false",
+        "false"
+      ],
+      "romanized": [
+        "false",
+        "true"
+      ]
+    }
+  },
+  "package": {
+    "dependency": "indic-transcribe-contracts==1.0.3",
+    "name": "indic-transcribe-contracts",
+    "version": "1.0.3"
+  },
+  "policy": {
+    "BANNED_LITERALS": [
+      "REDACTED",
+      "<unk>",
+      "<pad>",
+      "�",
+      "[noise]",
+      "<noise>",
+      "[inaudible]",
+      "[PII]"
+    ],
+    "CLIPPING": {
+      "fail_affected_frame_fraction": 0.02,
+      "fail_run_samples": 10,
+      "hard_clip_amplitude": 0.999,
+      "near_clip_amplitude": 0.98,
+      "quarantine_fraction": 0.005,
+      "warn_fraction": 0.0001
+    },
+    "DURATION": {
+      "absolute_max_sec": 40.0,
+      "allow_overflow": false,
+      "hard_max_sec": 30.0,
+      "ideal_range_sec": [
+        8.0,
+        22.0
+      ],
+      "overflow_max_sec": 38.0,
+      "soft_min_sec": 2.0,
+      "strict_gold_min_sec": 0.8,
+      "structural_min_sec": 0.3,
+      "target_sec": 16.0
+    },
+    "HYDRA_TARGET_NAMESPACE": "itdb.processors.",
+    "NATIVE_DIGITS": {
+      "allow_native_digits": false,
+      "residual_digit_action": "reject"
+    },
+    "SAMPLE_RATE": 16000,
+    "SCRIPT_PURITY": {
+      "quarantine_fraction": 0.95,
+      "unexpected_run_graphemes": 3,
+      "warn_fraction": 0.99
+    },
+    "SHARDS": {
+      "max_examples_per_shard": 5000,
+      "minimum_shards_per_rank": 8,
+      "target_shard_bytes": 1073741824
+    },
+    "TARGET_DERIVATIONS_ALLOWED": [
+      "human",
+      "imported_verified"
+    ],
+    "TEACHER": {
+      "cer_review": 0.6,
+      "cer_warn": 0.35,
+      "reject_enabled": false,
+      "wer_review": 0.8,
+      "wer_warn": 0.5
+    },
+    "TOKENIZER": {
+      "expected_vocab_size": 7152,
+      "extension_enabled": false,
+      "require_zero_unk": true
+    }
+  },
+  "reason_codes_sha256": "71ca1655cffea6d75ad395aee74ba47936e3b3cb6ab7869e1a9cc29baf4613b7",
+  "schemas": {
+    "canonical_manifest_row": {
+      "sha256": "04805bc3ebf2050f9c50ef8162eea5e5a82fdc0f77584a7c1c15797d2a97ead1"
+    },
+    "gate_attestation": {
+      "sha256": "1ace253b07138d1e40827dfd7bdf1bd99f0ddbe404e96aa60637cd849c4faa91"
+    },
+    "license_registry": {
+      "sha256": "ec08f47ded6c0fb1ef5a7a783350a0c98a182ee0db4eea52e5a8a0a1ce1de205"
+    },
+    "nemo_manifest_row": {
+      "sha256": "4ca24ea11c794ba0434b27d1516994aa11c055eb96686a11f49b7d08d38b1989"
+    },
+    "qa_sidecar": {
+      "sha256": "58765a71ec819a3d55f1ae1f136a30d514c6c0d03ccd292b57d03a5597616fe4"
+    },
+    "reason_codes": {
+      "sha256": "6c795d536fa9e9cb5b7fd7d322a3aea0a0c35bd2efc367bc6148f56249e6de25"
+    },
+    "run_manifest": {
+      "sha256": "2f56d6f9ff244b04ffb8d37b918171c2c7c578b98730998d15b66eb1bcd574db"
+    }
+  },
+  "tokenizer": {
+    "files": {
+      "core": {
+        "tokenization_indic_canary.py": "7dd544fb33112d16312be6093c388e4ea44e218bf4c751919b53ca733e92985e",
+        "tokenizer_config.json": "171cea93b631eeaaf468911568602ae9c917dc340de375573244e59fb3c79d3a",
+        "tokenizer_multilingual.model": "caac4b6023fe90422bd2658f89e18b9eda53b78bb54be85a212ebba480dc29bd",
+        "tokenizer_spl_tokens.model": "9284f78edfa1f1ffa27d392ff83808f201159054866e07ea07584254718445b1"
+      },
+      "flex": {
+        "tokenization_indic_canary.py": "7dd544fb33112d16312be6093c388e4ea44e218bf4c751919b53ca733e92985e",
+        "tokenizer_config.json": "7a1ab1b57c723512d10313953b327449e124c3f9be9273c6ee1bdf219576cf3c",
+        "tokenizer_multilingual.model": "caac4b6023fe90422bd2658f89e18b9eda53b78bb54be85a212ebba480dc29bd",
+        "tokenizer_spl_tokens.model": "1fa35f710e3c6ee823923a2454a7ecc5245f3878d5e8ed46c24dfe3170e248f5"
+      }
+    },
+    "lang_token_ids": {
+      "core": {
+        "as": 33,
+        "bhb": 24,
+        "bho": 25,
+        "bn": 42,
+        "brx": 46,
+        "doi": 62,
+        "en": 66,
+        "gu": 84,
+        "hi": 89,
+        "kn": 104,
+        "kok": 108,
+        "ks": 106,
+        "mai": 126,
+        "ml": 130,
+        "mni": 137,
+        "mr": 134,
+        "ne": 143,
+        "or": 149,
+        "pa": 157,
+        "sa": 166,
+        "sat": 167,
+        "sd": 171,
+        "ta": 185,
+        "te": 187,
+        "ur": 199
+      },
+      "flex": {
+        "as": 33,
+        "bgc": 26,
+        "bhb": 24,
+        "bho": 25,
+        "bn": 42,
+        "brx": 46,
+        "doi": 62,
+        "en": 66,
+        "gu": 84,
+        "hi": 89,
+        "hne": 27,
+        "kn": 104,
+        "kok": 108,
+        "ks": 106,
+        "mai": 126,
+        "ml": 130,
+        "mni": 137,
+        "mr": 134,
+        "ne": 143,
+        "or": 149,
+        "pa": 157,
+        "sa": 166,
+        "sat": 167,
+        "sd": 171,
+        "ta": 185,
+        "te": 187,
+        "ur": 199
+      }
+    },
+    "prompt_schema_hash": {
+      "core": "5f846a6d9931eb1e60d75847a23d9d90d2ddd2e517c1f94549335662c23f68f7",
+      "flex": "47a5a688fd60de05e6e8b45afee7a572a15f7fb421acc6d3ae6c5d3a8808deed"
+    },
+    "tokenizer_hash": {
+      "core": "45602d5b10fd9477b3c69c4197df80ad258e2fa486dd427ffad1aaaef6c5632c",
+      "flex": "bd6ab273032fa01821119e750cdc007429532e65f73c6d52ad1fbb24b9d4274c"
+    },
+    "vocab_size": 7152
+  }
+}

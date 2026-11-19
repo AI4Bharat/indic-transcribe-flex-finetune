@@ -1,0 +1,22 @@
+# Exact versions of the environment this release was verified in (CPython 3.13 locally, 3.12 on the cluster node: same
+# resolver results for these pins). Install with:  pip install -c constraints.txt -e packages/contracts -e packages/data
+# Output bytes (FLAC/PCM hashes) depend on soxr, libsndfile (via soundfile) and numpy: keep these pinned. A hashed lock is
+# produced at release time with `pip-compile --generate-hashes` in the release container (see Dockerfile; digest pending).
+indic-transcribe-contracts==1.0.3
+numpy==2.5.5
+pyarrow==26.0.1
+soundfile==0.14.0
+soxr==1.1.0
+pyloudnorm==0.2.0
+webrtcvad-wheels==2.0.14.post1
+regex==2026.11.19
+scipy==1.18.1
+pydantic==2.14.3
+pydantic_core==2.50.4
+PyYAML==6.0.3
+Jinja2==3.1.6
+MarkupSafe==3.0.3
+lhotse==1.33.0
+sentencepiece==0.2.3
+jsonschema==4.26.0
+urllib3==2.8.0

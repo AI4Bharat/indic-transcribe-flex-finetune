@@ -1,0 +1,29 @@
+indic-transcribe-finetune (repository)
+Copyright 2026 the indic-transcribe-finetune authors.
+
+This repository's CODE (the `indic-transcribe-contracts`, `indic-transcribe-data` and `indic-transcribe-finetune` packages under
+packages/) is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The data you build with it is NOT covered by this licence. Every source keeps its own licence; `itdb` records `license_id`
+and `redistribution_allowed` per source and the `public` export profile refuses to release anything that is not
+redistributable under a registered licence.
+
+Third-party attribution; released tokenizers and models
+-------------------------------------------------------
+The Indic-Transcribe Core and Flex models that this toolkit fine-tunes, and their tokenizers, are derived from
+NVIDIA canary-1b-v2 (https://huggingface.co/nvidia/canary-1b-v2), which NVIDIA licenses under the
+Creative Commons Attribution 4.0 International licence (CC-BY-4.0, https://creativecommons.org/licenses/by/4.0/).
+Changes were made: fine-tuning for Indic languages.
+
+Model weights and tokenizer files are NOT part of this repository and are NOT covered by the Apache-2.0 licence of the code.
+The tokenizer files are supplied by you and verified against the SHA-256 lock in `indic-transcribe-contracts`. The
+Indic-Transcribe model weights are distributed under the Indic Open Model License; read the licence text published with the
+model release. This file references that licence and the NVIDIA attribution; it does not reproduce, merge, modify or
+supersede either. Every model export produced by this toolkit carries the two notices separately (LICENSES/, NOTICE,
+MODEL_PROVENANCE.json) and requires you to supply the verbatim upstream texts.
+
+Third-party software
+--------------------
+Runtime dependencies (NVIDIA NeMo, PyTorch, Lightning, Lhotse, SentencePiece, safetensors, OmegaConf, PyYAML, numpy,
+pyarrow, soundfile, soxr, and others) are installed separately under their own licences and are not redistributed here
+(see LICENSES/third_party.md and `itdb doctor`).
