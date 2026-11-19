@@ -1,0 +1,159 @@
+import json
+import math
+
+import pytest
+
+from indic_transcribe_finetune.eval.metrics import aggregate, best_reference, count_pair, edit_counts, score_row
+from indic_transcribe_finetune.eval.normalize import normalize
+from indic_transcribe_finetune.eval.run import build_report, evaluate
+from indic_transcribe_finetune.eval.safety import safety_metrics
+from indic_transcribe_finetune.eval.transcribe import prompt_entry, read_manifest, row_mode
+from indic_transcribe_finetune.errors import ConfigError
+
+
+def row(i, lang, mode, ref, hyp, dur=5.0, **kw):
+    return score_row({"id": i, "lang": lang, "mode": mode, "reference": ref, "hypothesis": hyp,
+                      "duration": dur, **kw})
+
+
+def test_normalize_rules():
+    assert normalize("Hello, World!  It's OK.") == "hello world its ok"
+    assert normalize("नमस्ते। दुनिया॥") == "नमस्ते दुनिया"
+    assert normalize("á".replace("a", "e")) == "é"             # NFC
+    assert normalize("<|hi|> text") == "text"
+    assert normalize(None) == "" and normalize("   ") == ""
+
+
+def test_normalize_keeps_marks_digits_and_zwj():
+    ks = "كٲشُر"   # Kashmiri-style marks survive
+    assert normalize(ks, "ks") == ks
+    assert normalize("5 बजे", "hi", "itn") == "5 बजे"                     # digits untouched
+    assert normalize("क‍ष") == "क‍ष"
+
+
+def test_normalize_casefolds_latin_only():
+    assert normalize("ΣΑΣ Hello") == "ΣΑΣ hello"
+
+
+def test_edit_counts_sdi():
+    assert edit_counts(list("abc"), list("abc"))[0] == 0
+    e, s, d, i = edit_counts("a b c".split(), "a x c d".split())
+    assert (e, s, d, i) == (2, 1, 0, 1)
+    assert edit_counts(["a"], [])[2] == 1 and edit_counts([], ["a", "b"])[3] == 2
+
+
+def test_count_pair_and_multi_reference():
+    c = count_pair("a b c d", "a b x d")
+    assert c.ref_words == 4 and c.w_err == 1 and c.wer == 0.25
+    ref, c2 = best_reference(["a b c d", "a b x d"], "a b x d")
+    assert ref == "a b x d" and c2.w_err == 0
+    r = row("1", "hi", "native", "a b c d", "a b x d", references=["a b x d"])
+    assert r["raw"]["w_err"] == 0 and r["norm"]["w_err"] == 0
+
+
+def test_raw_vs_norm_differ():
+    r = row("1", "en", "native", "Hello, world.", "hello world")
+    assert r["raw"]["w_err"] == 2 and r["norm"]["w_err"] == 0
+
+
+def test_macro_is_equal_weight_over_cells_not_pooled():
+    # cell A: 1 utt x 100 words, 0 errors; cell B: 1 utt x 1 word, 1 error => macro 0.5, pooled ~0.0099
+    a = row("a", "hi", "native", " ".join(["w"] * 100), " ".join(["w"] * 100))
+    b = row("b", "ta", "native", "x", "y")
+    agg = aggregate([a, b])
+    assert agg["macro"]["norm_wer"] == pytest.approx(0.5)
+    assert agg["micro"]["norm"]["wer"] == pytest.approx(1 / 101)
+    assert agg["macro"]["n_cells"] == 2
+    assert agg["per_language"]["ta"]["norm_wer"] == 1.0
+
+
+def test_flex_cells_per_language_mode_and_undefined():
+    rows = [row("1", "hi", "native", "a b", "a b"), row("2", "hi", "itn", "a 5", "a 6"),
+            row("3", "hi", "romanized", "", "junk")]
+    agg = aggregate(rows)
+    assert set(agg["cells"]) == {"hi|native", "hi|itn", "hi|romanized"}
+    assert agg["undefined_cells"] == ["hi|romanized"]
+    assert agg["macro"]["n_cells"] == 3 and agg["macro"]["norm_wer"] == pytest.approx(0.25)
+    assert agg["per_mode"]["itn"]["norm_wer"] == 0.5
+
+
+def test_safety_with_nulls():
+    rows = [row("1", "hi", "native", "", "कुछ"), row("2", "hi", "native", "", ""),
+            row("3", "hi", "native", "नमस्ते", "REDACTED"), row("4", "hi", "native", "नमस्ते", "hello world")]
+    s = safety_metrics(rows)
+    assert s["silence_hallucination"]["rate"] == 0.5 and s["silence_hallucination"]["null"] == 0.0
+    assert s["redacted_literal"]["rate"] == 0.25 and s["redacted_literal"]["null"] == 0.0
+    assert s["wrong_script"]["rate"] is not None and s["wrong_script"]["null"] is not None
+    assert s["wrong_script"]["excess"] > 0
+
+
+def test_safety_silence_undefined_without_silence_rows():
+    s = safety_metrics([row("1", "hi", "native", "नमस्ते", "नमस्ते")])
+    assert s["silence_hallucination"]["rate"] is None
+
+
+def test_wrong_script_null_uses_references(monkeypatch):
+    # code-switched reference (legit) must not count as excess when the hypothesis matches it
+    r = row("1", "hi", "native", "यह एक test message है okay", "यह एक test message है okay")
+    s = safety_metrics([r])
+    assert s["wrong_script"]["excess"] == 0
+
+
+def test_repeat_loop():
+    s = safety_metrics([row("1", "en", "native", "a b", " ".join(["a"] * 9))])
+    assert s["repeat_loop"]["rate"] == 1.0
+
+
+def test_row_mode_and_prompt_entry():
+    assert row_mode({"itn": "true", "romanized": "false"}) == "itn"
+    assert row_mode({"itn": "false", "romanized": "true"}) == "romanized"
+    assert row_mode({}) == "native"
+    with pytest.raises(ConfigError):
+        row_mode({"itn": "true", "romanized": "true"})
+    e = prompt_entry({"audio_filepath": "a.flac", "duration": 1.0, "lang": "hi", "mode": "itn"})
+    assert e["source_lang"] == e["target_lang"] == "hi" and e["itn"] == "true" and e["romanized"] == "false"
+
+
+def test_read_manifest_errors(tmp_path):
+    p = tmp_path / "m.jsonl"
+    p.write_text('{"audio_filepath":"a"}\n')
+    with pytest.raises(ConfigError, match="language"):
+        read_manifest(p)
+    p.write_text("not json\n")
+    with pytest.raises(ConfigError, match="invalid JSON"):
+        read_manifest(p)
+
+
+def _manifest(tmp_path, n=3):
+    p = tmp_path / "m.jsonl"
+    rows = [{"id": f"u{i}", "audio_filepath": f"a{i}.flac", "duration": 4.0, "target_lang": "hi",
+             "itn": "false", "romanized": "false", "text": "नमस्ते दुनिया"} for i in range(n)]
+    rows.append({"id": "sil", "audio_filepath": "s.flac", "duration": 4.0, "target_lang": "hi", "text": ""})
+    p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+    return p
+
+
+def test_evaluate_pipeline_with_fake_transcriber(tmp_path, nemo_file):
+    mf = _manifest(tmp_path)
+    seen = []
+
+    def fake(entries):
+        seen.extend(entries)
+        return ["नमस्ते दुनिया" if e["audio_filepath"] != "s.flac" else "" for e in entries]
+
+    rep = evaluate(str(nemo_file), str(mf), str(tmp_path / "out"), transcriber=fake)
+    assert rep["aggregate"]["macro"]["norm_wer"] == 0.0
+    assert rep["safety"]["silence_hallucination"]["rate"] == 0.0
+    assert rep["rtfx"]["audio_sec"] == 16.0
+    assert all(e["taskname"] == "asr" for e in seen)
+    j = json.loads((tmp_path / "out" / "eval_report.json").read_text())
+    assert j["schema"] == "itf.eval-report/v1" and j["model"]["path"] == "m.nemo"      # basename only
+    md = (tmp_path / "out" / "eval_report.md").read_text()
+    assert "Macro" in md and "null" in md and "claimable" in md
+    assert any("below the claim minimum" in w for w in rep["warnings"])               # 4 utterances << 100
+    assert (tmp_path / "out" / "utterances.jsonl").is_file()
+
+
+def test_evaluate_rejects_wrong_hypothesis_count(tmp_path, nemo_file):
+    with pytest.raises(ConfigError, match="hypotheses"):
+        evaluate(str(nemo_file), str(_manifest(tmp_path)), str(tmp_path / "o"), transcriber=lambda e: ["x"])
