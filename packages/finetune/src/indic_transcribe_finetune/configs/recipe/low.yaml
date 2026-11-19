@@ -1,0 +1,7 @@
+# 1-10 h per language. TBD-calibrate.
+recipe: {size_tier: low, calibrated: false}
+recipe_table:
+  lr: {adapter_linear: 1.0e-4, decoder_only: 5.0e-6, encoder_frozen: 3.0e-6, full_ft: 1.0e-6}
+  warmup_ratio: 0.10
+  max_steps: 8000
+  val_check_interval: 100

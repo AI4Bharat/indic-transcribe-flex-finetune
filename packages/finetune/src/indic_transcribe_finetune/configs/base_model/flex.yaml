@@ -1,0 +1,16 @@
+base_model:
+  family: flex
+  hf_repo: bodhan-ai/indic-transcribe-flex
+  revision: ecba9bac9013c0340fe814b336897ee51ed80be9   # pinned release commit (bodhan-ai/indic-transcribe-flex)
+  nemo_filename: indic_transcribe_flex.nemo
+  local_path: null
+  sha256: ca2711c55925c59cbb711a48edb88dec14aa77de925213efbe70619a34944f46   # sha256 of the released .nemo; `itf fetch-model` verifies it
+  allow_unpinned: false
+  expected_arch: EncDecMultiTaskModel
+  vocab_size: 7152
+  prompt_format: canary2
+  tokenizer_plugin: CanaryMultilingualTokenizer
+  verify_tokenizer_lock: true
+  tokenizer_hash: null
+  tokenizer_langs: null
+  strict: true

@@ -1,0 +1,6 @@
+regime:
+  name: encoder_frozen
+  trainable: ['^transf_decoder\.', '^log_softmax\.']
+  optional: ['^transf_encoder\.', '^encoder_decoder_proj\.']   # absent in the released Canary layout (encoder_decoder_proj is None)
+  trains_decoder: true
+  expected_trainable_fraction: [0.10, 0.75]

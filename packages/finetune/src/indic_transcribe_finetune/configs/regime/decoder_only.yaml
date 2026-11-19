@@ -1,0 +1,6 @@
+regime:
+  name: decoder_only
+  trainable: ['^transf_decoder\.', '^log_softmax\.']
+  optional: []
+  trains_decoder: true
+  expected_trainable_fraction: [0.10, 0.70]

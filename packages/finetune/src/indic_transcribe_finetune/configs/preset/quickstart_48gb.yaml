@@ -1,0 +1,10 @@
+preset:
+  name: quickstart_48gb
+  gpu_mem_gb: 48
+  regime_hint: encoder_frozen
+  max_duration: 30.0
+  batch_duration: 120.0
+  max_cuts: 8
+  accum_grad_batches: 2
+  precision: bf16-mixed
+  verified: false
