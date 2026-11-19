@@ -1,0 +1,42 @@
+# Flex (native + user-supplied itn / romanized targets). ITN and romanized text is validated, never generated (D-11).
+# The three sources below list THE SAME audio files with a different target per mode; FlexValidate pairs them by audio
+# content and cross-checks word/letter ratios, content overlap and numbers (flex_* reason codes: warn/review only).
+schema_version: itdb.pipeline/v1
+run: {name: flex-example, seed: 1729, hard_fail_policy: quarantine_rows}
+models:
+  tokenizer: {model: flex, require_zero_unk: true}   # tokenizer files come from the model (fetched + extracted); add `path:` to use a local copy
+sources:
+  - id: hi_native
+    format: tsv
+    path: data/hi_native.tsv     # header: id audio_filepath text
+    audio_root: data/audio       # REQUIRED in practice: every audio_filepath must resolve below it (default = the file's own folder; else `path_escapes_audio_root`). Repeat on all three sources.
+    language: hi
+    license_id: CC-BY-4.0
+  - id: hi_itn                   # mixed-script target, e.g. "मैंने 3 files upload कीं."
+    format: jsonl
+    path: data/hi_itn.jsonl
+    audio_root: data/audio
+    language: hi
+    mode: itn
+    target_derivation: imported_verified
+    license_id: CC-BY-4.0
+  - id: hi_roman
+    format: jsonl
+    path: data/hi_roman.jsonl
+    audio_root: data/audio
+    language: hi
+    mode: romanized
+    target_derivation: human
+    license_id: CC-BY-4.0
+text:
+  max_tokens: 1013   # released decoder max_sequence_length 1024 minus the 10-token prompt and EOS (required by the gate)
+processors:
+  - {id: ingest,             _target_: itdb.processors.Ingest}
+  - {id: audio_canonicalize, _target_: itdb.processors.AudioCanonicalizer}
+  - {id: text_normalize,     _target_: itdb.processors.ScriptAwareNormalizer}
+  - {id: qa_score,           _target_: itdb.processors.QualityGate}
+  - {id: flex_validate,      _target_: itdb.processors.FlexValidate}
+  - {id: finalize,           _target_: itdb.processors.Finalize}
+  - id: backhalf
+    _target_: itdb.processors.BackHalf
+    registry: work/flex-example.split_registry.json
