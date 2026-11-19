@@ -1,0 +1,64 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libsndfile1
+      - name: Install all three packages (editable, contracts first)
+        run: scripts/install.sh
+      - run: itcontracts verify-lock
+      - name: Test contracts
+        run: python -m pytest -q -p no:cacheprovider
+        working-directory: packages/contracts
+      - name: Test data builder
+        run: python -m pytest -q -p no:cacheprovider
+        working-directory: packages/data
+        env:
+          # tokenizer-dependent tests skip without the released tokenizer files (not redistributed here)
+          INDIC_TRANSCRIBE_TOKENIZER_DIR: ${{ secrets.ITDB_TOKENIZER_DIR }}
+      - name: Test fine-tuning toolkit (markers nemo/gpu are deselected by default)
+        run: python -m pytest -q -p no:cacheprovider
+        working-directory: packages/finetune
+      - name: Release scan 1, data builder doctor (environment, lock, licence closure, secret scan)
+        run: itdb doctor --repo .
+      - name: Release scan 2, licence / secret / internal-path scan
+        run: python scripts/scan_release.py
+      - name: Byte-compile
+        run: python -m compileall -q packages/*/src
+      - name: Data quickstart (exit 0 PASS or 2 UNVERIFIED without NeMo); needs the HF_TOKEN secret (gated model)
+        if: env.HF_TOKEN != ''
+        run: |
+          itdb make-fixture "$RUNNER_TEMP/fx" --n 24
+          rc=0; itdb run "$RUNNER_TEMP/fx/recipe.yaml" --run-dir "$RUNNER_TEMP/fx/run" || rc=$?
+          test $rc -le 2
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  config-matrix:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: scripts/install.sh
+      - name: Resolve every base x regime x preset
+        run: |
+          for b in core flex; do for r in adapter_linear decoder_only encoder_frozen full_ft; do
+            for p in quickstart_24gb quickstart_48gb quickstart_80gb; do
+              itf resolve --base $b --regime $r --preset $p --set run.name=ci \
+                --set data.manifest_filepath=x.jsonl > /dev/null || exit 1
+            done; done; done
