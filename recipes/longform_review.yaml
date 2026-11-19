@@ -1,0 +1,38 @@
+# Long recordings + their full transcripts -> aligned 8-22 s segments for HUMAN REVIEW (v1 never auto-accepts: every
+# segment is `review` or `quarantine`, so nothing here is training-eligible until reviewed).
+# You must register an aligner (none is bundled, D-6): `itdb.aligners` entry point or
+# `indic_transcribe_data.longform.stage.register_aligner(...)`; aligner_id below names it. An unregistered aligner is a
+# hard failure (alignment_unregistered_aligner).
+# Run:  itdb run recipes/longform_review.yaml --run-dir work/longform-example
+schema_version: itdb.pipeline/v1
+run:
+  name: longform-example
+  seed: 1729
+  hard_fail_policy: quarantine_rows
+  chunk_size: 1
+models:
+  tokenizer: {model: flex, require_zero_unk: true}   # tokenizer files come from the model (fetched + extracted); add `path:` for a local copy
+sources:
+  - id: podcast_hi
+    input_type: long_form           # whole recording + full transcript (jsonl: id, audio_filepath, text)
+    format: jsonl
+    path: data/podcast_hi/manifest.jsonl
+    audio_root: data/podcast_hi
+    language: hi
+    license_id: CC-BY-4.0
+    redistribution_allowed: true
+qa:
+  warn_outside_ideal_duration: true  # segments should be 8-22 s
+text:
+  max_tokens: 1013   # released decoder max_sequence_length 1024 minus the 10-token prompt and EOS (required by the gate)
+processors:
+  - {id: ingest,             _target_: itdb.processors.Ingest}
+  - {id: audio_canonicalize, _target_: itdb.processors.AudioCanonicalizer}
+  - id: longform
+    _target_: itdb.processors.LongformExpand
+    aligner_id: my_ctc_aligner       # registered externally
+    config: {pad_sec: 0.2}           # optional LongformConfig overrides
+  - {id: text_normalize,     _target_: itdb.processors.ScriptAwareNormalizer}
+  - {id: qa_score,           _target_: itdb.processors.QualityGate}
+  - {id: finalize,           _target_: itdb.processors.Finalize}
+  # No packing stage: segments are reviewed first (indic_transcribe_data.longform.review: export_review / import_decisions).
