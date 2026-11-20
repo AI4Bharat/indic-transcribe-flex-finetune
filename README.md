@@ -1,4 +1,4 @@
-# Indic-Transcribe Flex — fine-tuning toolkit
+# Indic-Transcribe Flex: fine-tuning toolkit
 
 An end-to-end toolkit for fine-tuning the released **Indic-Transcribe Flex** speech-recognition model
 ([`bodhan-ai/indic-transcribe-flex`](https://huggingface.co/bodhan-ai/indic-transcribe-flex); NeMo Canary AED, 27 languages,
