@@ -6,7 +6,7 @@ so it lives at [`packages/finetune/src/indic_transcribe_finetune/configs/`](../p
 | Group | Files |
 |---|---|
 | root | [`config.yaml`](../packages/finetune/src/indic_transcribe_finetune/configs/config.yaml) |
-| `base_model/` | `core.yaml`, `flex.yaml` |
+| `base_model/` | `flex.yaml` |
 | `regime/` | `adapter_linear`, `decoder_only`, `encoder_frozen`, `full_ft` |
 | `preset/` | `quickstart_24gb`, `quickstart_48gb`, `quickstart_80gb` |
 | `recipe/` | `low`, `mid`, `high` (data-size hyper-parameter recipes) |

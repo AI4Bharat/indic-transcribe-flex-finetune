@@ -9,18 +9,30 @@
 | NeMo 2.8.0rc0 and the historical fork | | unsupported |
 
 Anything else raises one actionable error unless you pass `--allow-untested` (the run is then stamped
-`allow_untested` and is not contract-valid). The exact Python, PyTorch, CUDA, cuDNN, Lightning, Lhotse,
-SentencePiece, FFmpeg, soxr and container-digest pins are taken from the environment that passed the NeMo
-3.1.0 GPU smoke: **they are not published yet, and a release is blocked until they are** (unverified).
+`allow_untested` and is not contract-valid).
+
+**Python is 3.12 only.** `constraints.txt` pins `numpy` 2.5.5 and `scipy` 1.18.1 (both need Python 3.12 or newer) and
+`pyarrow` 26.0.1 / `regex` 2026.11.19 (3.11 or newer), so the pinned set cannot be installed on 3.10 or 3.11; the three
+`pyproject.toml` files say `requires-python = ">=3.12"`.
+
+**What is pinned.** `constraints.txt` (in the repository root) pins the data-builder dependencies exactly and, for the NeMo
+runtime, `tensorboard`, `tensorboard-data-server`, `protobuf` and `grpcio` to the versions of a NeMo 3.0.0 build that
+worked on Python 3.12 (they stop the resolver from backtracking `tensorboard` to a release that fails against protobuf 7).
+It does not pin PyTorch, CUDA, Lightning or FFmpeg, and the container digest in the Dockerfile is a placeholder (see
+"Docker" below); a hashed lock file is a release-time step that has not been done. Which PyTorch / Lightning versions get
+installed is therefore decided by the `nemo_toolkit[asr]==3.0.0` requirements at install time.
 
 ## Install
 
 ```bash
-scripts/setup.sh                        # easiest: venv (Python 3.10-3.12) + NeMo 3.0.0 + all packages + doctors; --no-nemo for CPU only
+scripts/setup.sh                        # easiest: venv (Python 3.12) + NeMo 3.0.0 + all packages + doctors; --no-nemo for CPU only
 ```
 
-Then accept the model licence on its Hugging Face page, log in (`huggingface-cli login` or `HF_TOKEN`) and run
-`itf fetch-model|flex` (downloads the gated `.nemo`, verifies its pinned sha256, prints the path). `--model` accepts
+`setup.sh` runs `python -m pip check` and an import smoke test (`torch.utils.tensorboard`, `nemo.collections.asr`; skipped
+with `--no-nemo`) and fails with the cause when either fails. The script was re-run end to end in a fresh directory with an empty pip
+cache on one Linux x86_64 node (247 s, every check passed); its failure branches were not exercised, and macOS, Windows and Docker are
+not tested. Then accept the model licence on its Hugging Face page, log in (`huggingface-cli login` or `HF_TOKEN`) and run
+`itf fetch-model` (downloads the gated `.nemo`, verifies its pinned sha256, prints the path). `--model` accepts
 a path, `core` / `flex`, or `hf:bodhan-ai/indic-transcribe-flex`; data recipes take `models: {tokenizer: flex}`.
 
 ```bash
@@ -43,6 +55,18 @@ All NeMo / torch / Lightning imports are lazy, so the CPU install is enough for 
 If the contracts package is somehow absent, a small local fallback mirrors the v1 decisions; it cannot verify the tokenizer
 lock and never yields contract-valid hashes (`itf doctor` prints `contracts source: fallback`). A normal install never uses it.
 
+**GPU torch.** `pip install torch --index-url https://download.pytorch.org/whl/cu128` does nothing when a (CPU) torch is already installed: pin
+the version. Two combinations were tested; no others are recommended: (a) the `scripts/setup.sh` venv on our H100 nodes resolved torch 2.15.0
+(a CUDA build) with NeMo 3.0.0; (b) on a laptop RTX 3080, `pip install "torch==2.11.0+cu128" --index-url https://download.pytorch.org/whl/cu128 --extra-index-url https://pypi.org/simple`
+over a CPU install worked with NeMo 3.0.0 (about 6.5 GB of wheels).
+
+**Disk space.** Restoring the model unpacks the whole `.nemo` (about 4.9 GB) into `$TMPDIR` for every rank; each checkpoint is 3.7 to 4.5 GB for
+`adapter_linear` (more when most parameters train). With `train.save_top_k` 5 (default) plan for about 7 checkpoints plus the unpacked model,
+roughly 35 to 40 GB (`--set train.save_top_k=1`: about 15 to 20 GB). `itf train` checks free space at start.
+
+**Without a GPU** the install, `itf doctor`, the test suites, `itdb`, `itf data-gate`, `itf validate` and `itf train --dry-run` work; training is
+refused by design and `itf eval` runs on the CPU, slowly.
+
 ## Docker (experimental, NOT a supported v1 path)
 
 > **Status: template only.** The image cannot be built from this tree: the verified NeMo 3.1.0 image digest and
@@ -63,4 +87,6 @@ docker run --gpus all -v /models:/models:ro -v /data:/data -v /runs:/runs -e HF_
 `itf doctor --model <.nemo>` loads the archive read-only (no unsafe members), checks the vocabulary size,
 prompt format, tokenizer files against the contract lock and, with NeMo present, applies the shim and
 reports the five capability probes (`aggregate_tokenizer`, `romanized_prompt_slot`, `lang_fallback`,
-`max_token_len_filter`, `casefold_validation_wer`).
+`max_token_len_filter`, `casefold_validation_wer`). When NeMo is installed but the training imports fail (a venv
+left inconsistent by an interrupted or backtracked `pip install`), `itf doctor` prints `error: broken environment: ...`
+and exits 1; delete the venv and re-run `scripts/setup.sh`.

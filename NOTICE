@@ -15,12 +15,15 @@ NVIDIA canary-1b-v2 (https://huggingface.co/nvidia/canary-1b-v2), which NVIDIA l
 Creative Commons Attribution 4.0 International licence (CC-BY-4.0, https://creativecommons.org/licenses/by/4.0/).
 Changes were made: fine-tuning for Indic languages.
 
-Model weights and tokenizer files are NOT part of this repository and are NOT covered by the Apache-2.0 licence of the code.
-The tokenizer files are supplied by you and verified against the SHA-256 lock in `indic-transcribe-contracts`. The
-Indic-Transcribe model weights are distributed under the Indic Open Model License; read the licence text published with the
-model release. This file references that licence and the NVIDIA attribution; it does not reproduce, merge, modify or
-supersede either. Every model export produced by this toolkit carries the two notices separately (LICENSES/, NOTICE,
-MODEL_PROVENANCE.json) and requires you to supply the verbatim upstream texts.
+Model weights and tokenizer files are NOT part of this repository (only the licence texts above are) and are NOT covered by the Apache-2.0 licence of the code.
+The tokenizer files are obtained with the model (the two SentencePiece files are extracted from the fetched `.nemo`) and verified
+against the SHA-256 lock in `indic-transcribe-contracts`. The Indic-Transcribe model weights are distributed under the Indic Open
+Model License, with a separate NVIDIA CC-BY-4.0 attribution. This file references that licence and the NVIDIA attribution; it does not
+reproduce, merge, modify or supersede either. The `indic-transcribe-finetune` package ships the two licence texts verbatim
+(`packages/finetune/src/indic_transcribe_finetune/licenses/`: `INDIC_OPEN_MODEL_LICENSE.txt`, `NVIDIA_CC_BY_4.0.txt`), and `itf export`
+copies them into every export by default (`--license-dir` overrides; texts that are not byte-identical to the approved ones leave the export
+UNVERIFIED). Every export carries the two notices separately (LICENSES/, NOTICE, MODEL_PROVENANCE.json). Counsel approval is required before
+publication; nothing here is legal advice.
 
 Third-party software
 --------------------

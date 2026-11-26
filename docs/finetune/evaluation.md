@@ -5,11 +5,26 @@ itf eval --model model.nemo --manifest heldout.jsonl --out eval/run1 \
          --ruler-status "TEST split; nothing selected, tuned or gated on it"
 ```
 
-The manifest needs `audio_filepath`, `duration`, `text` (reference) and a language (`target_lang`/`lang`);
-`itn`/`romanized` flags (or `mode`) select the prompt mode per row; optional `references` (alternates) and
-`is_silence: true`. `source_lang == target_lang` always. Outputs: `eval_report.json`, `eval_report.md`,
-`utterances.jsonl` (per-utterance rows; the input of `itf certify`). The report stores file base names and
-hashes only, never your paths.
+The manifest needs `audio_filepath`, `duration` (optional: read from the audio header when absent), `text` (reference) and a language
+(`target_lang` / `lang`). `source_lang == target_lang` always. Optional: `references` (alternates) and `is_silence: true`.
+Outputs: `eval_report.json`, `eval_report.md`, `utterances.jsonl` (per-utterance rows; the input of `itf certify`). The report stores
+file base names and hashes only, never your paths.
+
+**Language codes** are the model's own: ISO 639-1 two-letter codes where one exists (`kn`, `hi`, `ta`; **not** `kan`, `hin`, `tam`),
+three-letter ISO 639-3 codes for the rest (`brx doi kok mai mni sat bho bhb hne bgc`). An unknown code is refused with the code to use
+(`unknown language code 'kan' (did you mean 'kn'?)`) instead of failing inside NeMo.
+
+**Modes.** `itn` / `romanized` must be the strings `"true"` / `"false"` (as `itdb` writes them) or JSON booleans; alternatively give a
+`mode` column (`native`, `itn`, `romanized`). Other spellings (`"yes"`, `"1"`, `"<|itn|>"`) are refused, because reading them as false
+would decode and score an ITN row as native. `itn` and `romanized` both true is invalid.
+
+**`--family flex`** refuses languages and modes the model lacks (for example an `itn` row for Core). In a single-model
+repository the default is that repository's model.
+
+**Audio paths.** An absolute `audio_filepath` is used as is; a relative one is resolved against the directory of the manifest that
+names it (what `itdb` writes in `packed/flat/`).
+
+**Device.** `--device auto|cuda|cpu` (default `auto`: GPU when visible, else CPU). On a machine without CUDA `itf eval` warns and decodes on the CPU, which is slow (10 clips took 3.5 min on a 16-core laptop).
 
 ## Metrics
 
@@ -17,7 +32,7 @@ hashes only, never your paths.
 - **Macro** = unweighted mean over cells; utterances are never concatenated across cells. The pooled
   **micro** number is printed for reference only and is never used for selection.
 - Raw and normalised are both reported. I/D/S counts are kept per cell.
-- Cells below 100 utterances or 10 minutes are flagged `claimable: no`; below 500 utterances they warn (D-26).
+- Cells below 100 utterances or 10 minutes are flagged `claimable: no`; below 500 utterances they warn.
 
 ## Normaliser `oiwer_compatible_v1`
 
@@ -45,8 +60,11 @@ It is an approximation, **not** the OIWER lattice scorer; the report states `sco
 audio seconds / wall seconds of the `transcribe` call, including audio loading, batched. It is a throughput
 number, not a latency benchmark. Batch-1 p50/p90/p99 and peak GPU memory are **not** measured in v1.
 
-## Unverified
+## Verification status
 
-The NeMo transcription call (`EncDecMultiTaskModel.transcribe` with a per-row prompt manifest) is written
-against NeMo 3.1.0 and has not been run in the CPU test environment; run `cd packages/finetune && pytest -m nemo tests/nemo`
-with `ITF_CORE_NEMO` and `ITF_EVAL_MANIFEST` set. Scoring, normalisation and reports are CPU-tested.
+`itf eval` has been run on a GPU (NeMo 3.0.0, one H100) in the fresh-user runs recorded in the README (Core: 4 languages, 8 held-out
+utterances each; Flex: 4 languages x 3 modes, 6 utterances per cell with pseudo ITN / romanized references), and the scoring path is
+the one CPU-tested. Those runs predate the language-code check, the strict mode parsing, `--family`, manifest-relative audio and the CPU
+fallback: those changes are covered by CPU unit tests, and the changed code has not been re-run on a GPU. The per-mode checks beyond WER
+are described in [flex_modes.md](flex_modes.md). To run the NeMo end-to-end test yourself:
+`cd packages/finetune && pytest -m nemo tests/nemo` with `ITF_CORE_NEMO` and `ITF_EVAL_MANIFEST` set.

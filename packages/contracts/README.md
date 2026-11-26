@@ -89,7 +89,7 @@ Rules: unknown properties are errors, there is no type coercion (`itn`/`romanize
 passes). Canonical-row rules beyond JSON Schema: language/script/mode consistency, `duration == num_samples/16000`,
 the selected `output_mode` target must exist, hard-fail text defects are only allowed as an explicitly recorded
 `decision=fail`, quarantine/review defects must be listed in `quality.reason_codes`, pseudo-labelled rows are train-only.
-Learned QA checks can never `fail` (D-4). `PASS` attestations require every invariant true and every warning budget met.
+Learned QA checks can never `fail`. `PASS` attestations require every invariant true and every warning budget met.
 Health scores are advisory.
 
 ```python

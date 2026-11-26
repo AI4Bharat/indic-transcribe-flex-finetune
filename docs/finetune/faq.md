@@ -23,5 +23,7 @@ credentials, and `itf scan` checks for them.
 
 **LoRA, SLERP, EMA, pseudo-labels?** Not in v1.
 
-**Where do the licence texts come from?** From the model release; you pass them with `--license-dir`.
-This repository does not redistribute them.
+**Where do the licence texts come from?** The package ships both texts verbatim (`licenses/` inside `itf`: the Indic Open Model
+License and the NVIDIA CC-BY-4.0 text), and `itf export` copies them into every export by default. `--license-dir` overrides that; texts that
+are not byte-identical to the approved ones leave the export UNVERIFIED. The model weights are not part of this repository. Counsel approval
+is required before publication; nothing here is legal advice.

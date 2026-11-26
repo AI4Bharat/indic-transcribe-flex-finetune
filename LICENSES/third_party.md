@@ -1,10 +1,10 @@
 # Third-party dependencies
 
-Merged record for the whole repository (`packages/contracts`, `packages/data`, `packages/finetune`); the `finetune` section is at the end. One section per work package. Licence closure is allowlist-only (D-21).
+Merged record for the whole repository (`packages/contracts`, `packages/data`, `packages/finetune`); the `finetune` section is at the end. One section per component. Licence closure is allowlist-only.
 
-## WP2 (data front half): `indic_transcribe_data.{config,runner,ingest,audio,text,qa}`
+## Data front half: `indic_transcribe_data.{config,runner,ingest,audio,text,qa}`
 
-Licences read from the installed package metadata (versions used for the v0.1.0 test run). D-21 / "licence closure": only
+Licences read from the installed package metadata (versions used for the v0.1.0 test run). Licence closure: only
 dependencies with a recorded licence are used; the weak-copyleft items are dynamic-linked libraries used unmodified.
 
 | Package | Version | Licence | Used for | Notes |
@@ -14,7 +14,7 @@ dependencies with a recorded licence are used; the weak-copyleft items are dynam
 | `scipy` | 1.18.1 | BSD-3-Clause | Welch PSD (`scipy.signal.welch`) | |
 | `pyarrow` | 26.0.1 | Apache-2.0 | deterministic Parquet IO | |
 | `soundfile` | 0.14.0 | BSD-3-Clause | WAV/FLAC/OGG/AIFF decode and FLAC encode | wheel bundles `libsndfile` (LGPL-2.1-or-later), dynamically linked |
-| `soxr` | 1.1.0 | LGPL-2.1-or-later | libsoxr VHQ resampler (D-13) | binding to `libsoxr` (LGPL-2.1+), unmodified, dynamically linked; build fingerprint recorded in every stage key |
+| `soxr` | 1.1.0 | LGPL-2.1-or-later | libsoxr VHQ resampler | binding to `libsoxr` (LGPL-2.1+), unmodified, dynamically linked; build fingerprint recorded in every stage key |
 | `pyloudnorm` | 0.2.0 | MIT | ITU-R BS.1770 integrated loudness (LUFS) | |
 | `webrtcvad-wheels` | 2.0.14.post1 | MIT (wrapper); WebRTC VAD C code is BSD-3-Clause | T1 voice activity detection | **chosen VAD**, see below |
 | `regex` | 2026.11.19 | Apache-2.0 AND CNRI-Python | grapheme clusters (`\X`) for chars/second | |
@@ -25,32 +25,32 @@ dependencies with a recorded licence are used; the weak-copyleft items are dynam
 | `pytest` | 9.2.0 | MIT | tests only | |
 | `ffmpeg` / `ffprobe` (optional binary) | system | LGPL-2.1+ only if the build is `--disable-gpl --disable-nonfree` | fallback decoder for containers libsndfile cannot open (m4a/opus/...) | not bundled; decoded at native rate, never resampled; absent -> such files are `audio_decode_failure` |
 
-### VAD choice (task item 4, D-21)
+### VAD choice
 
-D-21 names Silero VAD (MIT) as the target backend, but Silero requires PyTorch/ONNX runtime, which the data front half
+The planned target backend is Silero VAD (MIT), but Silero requires PyTorch/ONNX runtime, which the data front half
 deliberately avoids (heavy, nondeterministic across builds). The T1 default is therefore **WebRTC VAD** (`webrtcvad-wheels`,
-BSD-3-Clause C core + MIT wrapper, deterministic integer arithmetic, no model asset), smoothed to the Q-catalogue rules
+BSD-3-Clause C core + MIT wrapper, deterministic integer arithmetic, no model asset), smoothed to the QA rules
 (min speech 200 ms, bridge gaps < 100 ms). An energy-threshold fallback (`models.vad.backend: energy`, no dependency) is
 available. Silero stays the planned T2 backend; nothing here prevents adding it as a registered processor.
 
-### Not used (excluded by D-21 / licence policy)
+### Not used (excluded by the licence policy)
 
 WADA reference code (the SNR here is a clean-room estimator calibrated by simulation, see `audio/signal.py::wada_snr`),
 Brouhaha, DNSMOS, NISQA, pyannote, PANNs/YAMNet/CLAP, Presidio, Chromaprint.
 
-## WP4 (long-form and Flex validation): `indic_transcribe_data.longform`, `indic_transcribe_data.flex`
+## Long-form and Flex validation: `indic_transcribe_data.longform`, `indic_transcribe_data.flex`
 
 | Dependency | Licence | Use | Notes |
 |---|---|---|---|
-| numpy | BSD-3-Clause | CTC Viterbi, boundary optimiser | runtime; the only third-party runtime dependency of WP4 |
+| numpy | BSD-3-Clause | CTC Viterbi, boundary optimiser | runtime; the only third-party runtime dependency of these modules |
 | pytest | MIT | tests | test-only |
 | indic-transcribe-contracts | Apache-2.0 | reason codes, mode tuples, script checks | first-party |
 
-No aligner, CTC model, tokenizer or audio is bundled or downloaded (D-6). The NeMo Forced Aligner adapter does not
+No aligner, CTC model, tokenizer or audio is bundled or downloaded. The NeMo Forced Aligner adapter does not
 import NeMo; a user who wires NFA, CTC-segmentation or any CTC model in brings it under their own licence and must
 register it with `model_digest`, `license_id` and `score_calibration_id`.
 
-## WP3 (data back half): `indic_transcribe_data.{dedup,split,mix,pack,report,attest,doctor}`
+## Data back half: `indic_transcribe_data.{dedup,split,mix,pack,report,attest,doctor}`
 
 | Dependency | Licence | Use | Notes |
 |---|---|---|---|
@@ -66,7 +66,7 @@ register it with `model_digest`, `license_id` and `score_calibration_id`.
 | jsonschema | MIT | contract validation (via contracts) | transitive |
 | ffmpeg (external binary) | LGPL-2.1+ or GPL-2+ depending on the build | `itdb doctor` only inspects it; never bundled or invoked on data | system tool |
 
-The log-mel fingerprint is implemented in-repo (D-22); no Chromaprint or other fingerprinting library is used.
+The log-mel fingerprint is implemented in-repo; no Chromaprint or other fingerprinting library is used.
 The HTML report loads no external resources (no CDN, fonts, scripts or images).
 
 Transitive runtime dependencies of the above (all permissive): attrs (MIT), cffi (MIT), pycparser (BSD-3-Clause),

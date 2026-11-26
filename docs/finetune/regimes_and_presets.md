@@ -1,7 +1,7 @@
 # Regimes and presets
 
 A **regime** decides which parameters train. A **preset** sets memory-driven batch geometry. Pair them
-deliberately; `itf validate` warns when a preset is used with a regime it was not tuned for.
+deliberately; `itf validate` warns when a preset is used with a regime it was not sized for.
 
 | regime | trains | expected trainable fraction | notes |
 |---|---|---|---|
@@ -19,10 +19,12 @@ the regime's range, fails before training.
 | `quickstart_48gb` | 30 s | 120 s, <= 8 cuts | 2 | `encoder_frozen` | unverified |
 | `quickstart_80gb` | 40 s | 240 s, <= 16 cuts | 2 | `full_ft` | unverified |
 
-**Measured peak memory** (NeMo 3.1.0, H100 80 GB, bf16-mixed, 2 steps, preset micro-batch, clips <= 15 s):
-`adapter_linear` 9.1 GiB (Core) / 9.6 GiB (Flex) with `quickstart_24gb`; `decoder_only` 12.2 GiB and
-`encoder_frozen` 11.5 GiB with `quickstart_48gb`; `full_ft` 35.0 GiB with `quickstart_80gb`. These are
-lower bounds: longer clips raise them, and none was measured on a real 24 GB card. See the README table.
+**Measured peak memory** (NeMo 3.1.0, one H100 80 GB, bf16-mixed, 2 steps, preset micro-batch, short clips): Core `adapter_linear` 9.1 GiB with
+`quickstart_24gb`, `decoder_only` 12.2 GiB and `encoder_frozen` 11.5 GiB with `quickstart_48gb`, `full_ft` 35.0 GiB with `quickstart_80gb`;
+Flex `adapter_linear` 9.6 GiB, `decoder_only` 11.8 GiB, `encoder_frozen` 11.1 GiB, `full_ft` 35.6 GiB with the same presets. These are lower
+bounds: longer clips raise them. `adapter_linear` + `quickstart_24gb` also passed 20 steps (about 19 s clips, Core and Flex, peak 9.15 GiB)
+under a 24 GB memory cap **emulated on an H100**, and ran 10 steps on a 16 GB RTX 3080 Laptop GPU (peak 10.9 GB Core, 11.1 GB Flex by
+`nvidia-smi`, about 4 s clips). None was measured on a real 24 GB card. See the README table.
 
 All presets are conservative starting points with bf16-mixed precision; activation checkpointing, label smoothing and target-length limits are those of the released model config (not exposed in v1); they
-are not measured. A memory profiler (`profile-oom`) is planned and is not part of this release.
+are not measured. No memory profiler is shipped in this release.

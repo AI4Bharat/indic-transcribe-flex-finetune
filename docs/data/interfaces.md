@@ -1,4 +1,4 @@
-# WP2 output interface: the run directory (`itdb.rundir/v1`)
+# Front-half output interface: the run directory (`itdb.rundir/v1`)
 
 This is the contract between the data front half (`itdb run`: ingest, audio, text, QA) and the
 back half (dedup, splits, mixing, packing, report, attestation) plus the long-form/flex work
@@ -32,7 +32,7 @@ worker count. Other packages should locate everything through `final/FINAL.json`
 | column | type | content |
 |---|---|---|
 | `example_id` | string | `<segment_id>.<mode>`, the primary key |
-| `segment_id`, `recording_id` | string | content-derived ids (never from paths): `rec-<sha256(source bytes)[:24]>`, `seg-<sha256(f"{source_sha}:{start}:{n}:{source_id}:{source_record_id}")[:24]>`; the record id is part of the segment id so the same audio listed under two record ids gives two rows with equal `canonical_pcm_sha256` (exact-duplicate handling is WP3's); the same (source, record id) twice is `duplicate_id` |
+| `segment_id`, `recording_id` | string | content-derived ids (never from paths): `rec-<sha256(source bytes)[:24]>`, `seg-<sha256(f"{source_sha}:{start}:{n}:{source_id}:{source_record_id}")[:24]>`; the record id is part of the segment id so the same audio listed under two record ids gives two rows with equal `canonical_pcm_sha256` (exact-duplicate handling belongs to the back half); the same (source, record id) twice is `duplicate_id` |
 | `output_mode` | string | `native`, `itn`, `romanized` |
 | `lang` | string | language code |
 | `script` | string | ISO 15924 of the row (`Latn` for romanized) |
@@ -46,7 +46,7 @@ worker count. Other packages should locate everything through `final/FINAL.json`
 | `text` | string | `text.canonical` of the selected target (what training uses) |
 | `row_json` | string | the full canonical row, canonical JSON (sorted keys, UTF-8), validates against `canonical_manifest_row.json`; **authoritative** |
 
-WP3 fills `grouping.*` (the front half writes the placeholders `duplicate_cluster_id = dup-<segment_id>`,
+The back half fills `grouping.*` (the front half writes the placeholders `duplicate_cluster_id = dup-<segment_id>`,
 `split_group_id = grp-<recording_id>`, `split = "train"`; these are *not* decisions) by rewriting
 `row_json`. `source.source_record_id` is pseudonymised (`srec-<sha256(source_id:record_id)[:20]>`); `speaker_id`/`document_id` are kept
 when they match the contract id pattern, else replaced by `spk-`/`doc-` + a hash. `provenance.stage_fingerprint` is the sha256 stage key of the last front-half stage;
@@ -55,7 +55,7 @@ when they match the contract id pattern, else replaced by `spk-`/`doc-` + a hash
 Row semantics:
 * One row per (segment, mode). Short clips have `start_sample = 0` and `num_samples` = whole recording.
 * `label.kind = "human"`, `reviewed = false` unless the source says otherwise. Targets in `itn`/`romanized`
-  must be user-supplied with `derivation` `human` or `imported_verified` (D-11); nothing is generated.
+  must be user-supplied with `derivation` `human` or `imported_verified`; nothing is generated.
 * Rows with a `hard_fail` reason never reach `canonical.parquet`. `run.hard_fail_policy`: `quarantine_rows` (default) turns row-level
   TEXT hard-fails (`native_residual_digit`, `banned_token`, `unexpected_control_chars`, `tokenizer_unk`, `tokenizer_roundtrip_failed`,
   `token_length_exceeded`) into quarantined rows (`decision: fail`, original text kept, reason in `quarantine.parquet` and the QA
@@ -79,7 +79,7 @@ Row semantics:
 ### `final/qa_sidecar.parquet`
 
 `segment_id`, `example_id`, `decision`, `health_score` (double, advisory), `sidecar_json` (an `itdb.qa/v1.0`
-document, authoritative), and the flat measurements WP3's report plots: `rms_dbfs`, `peak_dbfs`, `lufs`,
+document, authoritative), and the flat measurements the back half's report plots: `rms_dbfs`, `peak_dbfs`, `lufs`,
 `dc_offset`, `clip_fraction_hard`, `clip_fraction_near`, `snr_wada_db`, `speech_ratio`, `leading_silence_sec`,
 `trailing_silence_sec`, `bandwidth_hz`, `chars_per_sec`, `words_per_sec`, `tokens_per_sec`, `script_purity`,
 `n_unk`, `n_tokens`, `stratum` (`<lang>|<mode>|<source_id>`).
