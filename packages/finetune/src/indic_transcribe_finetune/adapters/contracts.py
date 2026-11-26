@@ -40,6 +40,18 @@ def languages(family: str = "flex") -> tuple[str, ...]:
     return _FB_FLEX_LANGS
 
 
+def language_code_hint(code: str) -> str | None:
+    """The model's code for a language given by another common code (ISO 639-3 ``kan`` -> ``kn``), else None."""
+    c = str(code).strip().lower().replace("_", "-").split("-")[0]
+    if c in languages("flex"):
+        return c
+    if _c is not None:
+        for lang in _c.LANGUAGES.values():
+            if c == lang.iso639_3:
+                return lang.code
+    return {"ori": "or", "npi": "ne"}.get(c)       # ISO 639-2 / individual-language codes not in the registry
+
+
 def model_modes(family: str) -> tuple[str, ...]:
     return tuple(_c.modes_for(family)) if _c is not None else _FB_MODEL_MODES[family]
 

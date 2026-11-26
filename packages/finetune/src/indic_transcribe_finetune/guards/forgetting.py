@@ -178,6 +178,10 @@ def macro_warnings(cells: dict, cfg: ForgettingConfig) -> list[str]:
 def target_gate(cells: dict, cfg: ForgettingConfig) -> dict | None:
     if not cfg.target_langs:
         return None
+    have = {k.split("|")[0] for k, c in cells.items() if c.get("n")}
+    missing = [l for l in cfg.target_langs if l not in have]
+    if missing:
+        return {"state": INSUFFICIENT, "reason": f"no paired results for target language(s) {missing}"}
     cs = [c for k, c in cells.items() if k.split("|")[0] in set(cfg.target_langs)]
     base = _macro(c.get("base_wer") for c in cs)
     ft = _macro(c.get("ft_wer") for c in cs)
@@ -221,13 +225,18 @@ def certify(base_rows: list[dict], ft_rows: list[dict], base_safety: dict, ft_sa
     cc = certify_cells(base_rows, ft_rows, cfg, expected_cells)
     cell_states = [c["state"] for c in cc["cells"].values()]
     if not cell_states:
-        forg = {"state": INSUFFICIENT, "reasons": ["no paired cells: missing or unreadable stability pack (D-16)"]}
+        forg = {"state": INSUFFICIENT, "reasons": ["no paired cells: missing or unreadable stability pack"]}
     else:
         s = FAIL if FAIL in cell_states else INSUFFICIENT if INSUFFICIENT in cell_states else PASS
         forg = {"state": s, "reasons": cc["reasons"]}
+    cov = coverage(cc["cells"], cfg, family)
+    if cov["reason"] and forg["state"] != FAIL:      # a pass needs evidence about what was NOT fine-tuned
+        forg = {"state": INSUFFICIENT, "reasons": forg["reasons"] + [cov["reason"]]}
     tg = target_gate(cc["cells"], cfg)
     if tg and tg["state"] == FAIL and forg["state"] != FAIL:
         forg = {"state": FAIL, "reasons": forg["reasons"] + [f"target: {tg['reason']}"]}
+    elif tg and tg["state"] == INSUFFICIENT and forg["state"] == PASS:   # a declared target language without evidence
+        forg = {"state": INSUFFICIENT, "reasons": forg["reasons"] + [f"target: {tg['reason']}"]}
     if family == "flex":
         modes = {k.split("|")[1] for k in cc["cells"]}
         miss = {"native", "itn", "romanized"} - modes
@@ -242,4 +251,34 @@ def certify(base_rows: list[dict], ft_rows: list[dict], base_safety: dict, ft_sa
     return {"schema": "itf.forgetting/v1", "config": cfg.__dict__ | {"target_langs": list(cfg.target_langs)},
             "cells": cc["cells"], "gates": {"forgetting": forg, "flex_modes": flex,
                                             "safety": safety_gate(base_safety, ft_safety, cfg)},
-            "target": tg, "warnings": cc["warnings"] + macro_warnings(cc["cells"], cfg)}
+            "target": tg, "coverage": cov,
+            "warnings": cc["warnings"] + macro_warnings(cc["cells"], cfg) + cov["warnings"]}
+
+
+def coverage(cells: dict, cfg: ForgettingConfig, family: str) -> dict:
+    """Which languages the certification says anything about. Forgetting is a claim about RETAINED languages: with
+    only the fine-tuned language evaluated the test has no power (every cell that could regress is absent) and "pass"
+    would be the default outcome. So at least one evaluated language must not be a target language; without
+    ``target_langs`` nothing tells the fine-tuned language apart, and at least two languages are required."""
+    from ..adapters import contracts
+    evaluated = sorted({k.split("|")[0] for k, c in cells.items() if c.get("n")})
+    targets = sorted(set(cfg.target_langs))
+    retained = [l for l in evaluated if l not in targets]
+    try:
+        supported = list(contracts.languages(family))
+    except Exception:  # noqa: BLE001
+        supported = []
+    missing = [l for l in supported if l not in evaluated]
+    reason = None
+    if evaluated and targets and not retained:
+        reason = (f"no retained-language evidence: only the target language(s) {targets} were evaluated, so forgetting of "
+                  "the other languages was not tested; add other languages to the evaluation pack")
+    elif evaluated and not targets and len(evaluated) < 2:
+        reason = (f"no retained-language evidence: only {evaluated} was evaluated and no --target-lang says which language "
+                  "was fine-tuned; evaluate at least one language that was not fine-tuned")
+    warnings = []
+    if missing and evaluated:
+        warnings.append(f"{len(missing)} of {len(supported)} {family} languages are not in the evaluation pack, so this "
+                        f"certification says nothing about them: {' '.join(missing)}")
+    return {"evaluated_languages": evaluated, "target_languages": targets, "retained_languages_evaluated": retained,
+            "languages_not_evaluated": missing, "reason": reason, "warnings": warnings}

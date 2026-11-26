@@ -82,8 +82,13 @@ def _certify(b, f, **kw):
 
 def test_certify_core_all_pass_has_silence_gap_insufficient():
     b, f = paired("hi", "native", 200, 0.1, 0.1)
+    one = _certify(b, f, family="core")["gates"]["forgetting"]       # one language only: nothing retained was tested
+    assert one["state"] == INSUFFICIENT and "no retained-language evidence" in one["reasons"][-1]
+    b2, f2 = paired("ta", "native", 200, 0.1, 0.1)
+    b, f = b + b2, f + f2
     r = _certify(b, f, family="core")
     assert r["gates"]["forgetting"]["state"] == PASS
+    assert r["coverage"]["evaluated_languages"] == ["hi", "ta"] and len(r["coverage"]["languages_not_evaluated"]) == 23
     assert r["gates"]["flex_modes"]["state"] == "not_applicable"
     assert r["gates"]["safety"]["state"] == INSUFFICIENT              # no silence rows: not a pass
 
@@ -96,7 +101,7 @@ def test_certify_flex_native_only_is_insufficient():
 
 
 def test_certify_flex_unverified_override():
-    cells = [paired(l, m, 200, 0.1, 0.1) for l, m in (("hi", "native"), ("hi", "itn"), ("hi", "romanized"))]
+    cells = [paired(l, m, 200, 0.1, 0.1) for l in ("hi", "ta") for m in ("native", "itn", "romanized")]
     b = sum((c[0] for c in cells), [])
     f = sum((c[1] for c in cells), [])
     assert _certify(b, f, family="flex")["gates"]["flex_modes"]["state"] == PASS
