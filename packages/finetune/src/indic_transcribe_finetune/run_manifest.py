@@ -26,6 +26,7 @@ import os
 import platform
 import re
 import json
+import uuid
 from pathlib import Path
 
 from .adapters import contracts
@@ -36,6 +37,7 @@ LAYOUT = "itf.run_layout/v1"
 FILES = {"manifest": "run_manifest.json", "state": "run_state.json", "config": "resolved_config.yaml",
          "inputs": "inputs.lock.json", "params": "parameter_report.json",
          "model_config": "model_config.derived.yaml", "checkpoints": "checkpoints"}
+LAUNCHERS = ("train.sh", "train.sbatch")       # written by `itf train --launch` next to the run files
 
 
 def now_iso() -> str:
@@ -49,17 +51,73 @@ def detect_world_size(default: int = 1) -> int:
     return default
 
 
+def intended_world_size(cluster) -> int:
+    """Number of ranks the launcher rendered from ``cluster`` starts: nodes x processes per node."""
+    if cluster.get("kind") == "slurm":
+        return int(cluster.get("nodes", 1)) * int(cluster.get("gpus_per_node", 1))
+    return int(cluster.get("nnodes", 1)) * int(cluster.get("nproc_per_node", 1))
+
+
+def lightning_world_size(trainer) -> int:
+    """Ranks Lightning itself starts for a plain `itf train` (no launcher): it re-runs the same command line in one child
+    per extra device with WORLD_SIZE set, so the parent must record that number, not its own 1, or every child refuses
+    a resume as "world size changed 1 -> N"."""
+    if str(trainer.get("accelerator", "gpu")) not in ("gpu", "cuda", "auto"):
+        return 1
+    dev = trainer.get("devices", 1)
+    if isinstance(dev, str) and "," in dev:      # Lightning reads "0,1" as a list of device indices
+        dev = [d for d in dev.split(",") if d.strip()]
+    if isinstance(dev, (list, tuple)) or (hasattr(dev, "__len__") and not isinstance(dev, str)):
+        n = len(dev)
+    elif str(dev).strip() in ("-1", "auto"):
+        try:
+            import torch
+            n = torch.cuda.device_count()
+        except Exception:  # noqa: BLE001
+            n = 1
+    else:
+        n = int(dev)
+    return max(1, n) * max(1, int(trainer.get("num_nodes", 1)))
+
+
+def _env_int(*names: str) -> int | None:
+    for k in names:
+        v = os.environ.get(k, "")
+        if v.isdigit():
+            return int(v)
+    return None
+
+
 def is_rank_zero() -> bool:
-    for k in ("RANK", "SLURM_PROCID"):
-        if os.environ.get(k, "").isdigit():
-            return int(os.environ[k]) == 0
-    return True
+    """Global rank zero, decided the way NeMo's ``is_global_rank_zero`` does (the same process that ``exp_manager``
+    lets touch the log dir): torchrun ``RANK``, else ``SLURM_PROCID``, else the MPI rank, else ``NODE_RANK`` /
+    ``LOCAL_RANK`` (set by Lightning for the DDP children it starts itself). No launcher variables: rank zero."""
+    for k in ("RANK", "SLURM_PROCID", "OMPI_COMM_WORLD_RANK"):
+        r = _env_int(k)
+        if r is not None:
+            return r == 0
+    return (_env_int("NODE_RANK", "GROUP_RANK") or 0) == 0 and (_env_int("LOCAL_RANK") or 0) == 0
 
 
-def write_json_atomic(path: Path, obj) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(obj, indent=2, sort_keys=True, default=str))
-    os.replace(tmp, path)
+def write_text_atomic(path: str | Path, text: str) -> None:
+    """Write through a temporary file that no other process can share, then rename over ``path``.
+
+    The temporary name is unique per call (not per pid: ranks on different nodes of a shared filesystem can have the
+    same pid), so concurrent writers never rename each other's file away; the last rename wins with a complete file."""
+    path = Path(path)
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with open(tmp, "x", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def write_json_atomic(path: str | Path, obj) -> None:
+    write_text_atomic(path, json.dumps(obj, indent=2, sort_keys=True, default=str))
 
 
 # ------------------------------------------------------------------ run_state.json
@@ -68,6 +126,11 @@ def read(run_dir: str | Path) -> dict:
 
 
 def update(run_dir: str | Path, **fields) -> dict:
+    """Merge ``fields`` into run_state.json. Only global rank zero owns the run files: every other rank returns ``{}``
+    without touching the directory (a read-modify-write from N ranks loses updates, and rank zero's ``exp_manager``
+    moves the files away for a moment at start-up)."""
+    if not is_rank_zero():
+        return {}
     m = read(run_dir)
     m.update(fields)
     m["updated_at"] = now_iso()
@@ -99,8 +162,10 @@ def find_resume_ckpt(run_dir: str | Path) -> Path | None:
     d = Path(run_dir) / FILES["checkpoints"]
     if not d.is_dir():
         return None
-    last = sorted(d.glob("*-last.ckpt")) + sorted(d.glob("last.ckpt"))
-    return last[-1] if last else None
+    # names start with the monitored metric (`<run>--val_wer_avg=0.2848-epoch=1-step=30-last.ckpt`), so a name sort does not
+    # find the newest one when two `-last` files exist (a crash between saving the new one and removing the old one)
+    last = list(d.glob("*-last.ckpt")) + list(d.glob("last.ckpt"))
+    return max(last, key=lambda p: (checkpoint_step(p.name), p.stat().st_mtime)) if last else None
 
 
 # ------------------------------------------------------------------ run_manifest.json
@@ -153,8 +218,10 @@ def build_manifest(*, run_name: str, config_sha256: str, family: str, revision: 
 
 
 def write_manifest(run_dir: str | Path, doc: dict) -> list[str]:
-    """Write run_manifest.json; return contract problems (also recorded in run_state.json)."""
+    """Write run_manifest.json (global rank zero only); return contract problems (also recorded in run_state.json)."""
     problems = contracts.validate_run_manifest(doc)
+    if not is_rank_zero():      # see update()
+        return problems
     write_json_atomic(Path(run_dir) / FILES["manifest"], doc)
     update(run_dir, contract_valid=not problems, contract_problems=problems)
     return problems

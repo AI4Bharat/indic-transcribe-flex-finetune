@@ -38,34 +38,103 @@ def make_macro_wer_callback():
     return MacroAvgWER()
 
 
+def checkpoint_filename(run_name: str, monitor: str) -> str:
+    """ModelCheckpoint template -> ``<run>--<monitor>=0.2983-epoch=0-step=120.ckpt`` (Lightning fills the braces)."""
+    return f"{run_name}--{{{monitor}:.4f}}-{{epoch}}-{{step}}"
+
+
+def trainer_kwargs(cfg) -> dict:
+    """Arguments of ``pl.Trainer`` (kept apart from the Lightning import so they are testable on CPU).
+
+    ``check_val_every_n_epoch=None`` makes an integer ``val_check_interval`` count training batches across epochs.
+    With Lightning's default (1) the interval counts batches inside one epoch, and an epoch shorter than the interval
+    (small data: one hour of audio is about 90 batches of 40 s) means no validation at all, hence no checkpoint, for
+    the whole run. A fractional interval (a share of one epoch) keeps Lightning's per-epoch meaning."""
+    t = cfg.trainer
+    interval = cfg.train.val_check_interval
+    extra = {}
+    if cfg.data.tarred.get("tarred_audio_filepaths") is not None:
+        # NeMo-tar via data.tarred (is_tarred: true): NeMo's setup_training_data calls len() on the lhotse iterable dataset
+        # (TypeError: 'IterableDatasetWrapper' has no len()) unless limit_train_batches is an int. The stream is infinite,
+        # so one "epoch" is the whole run; validation counts batches across epochs (check_val_every_n_epoch=None).
+        extra["limit_train_batches"] = max(1, int(cfg.train.max_steps or 0)) * int(cfg.preset.accum_grad_batches)
+    return extra | dict(
+        devices=t.devices, num_nodes=t.num_nodes, accelerator=t.accelerator, strategy=t.strategy,
+        precision=cfg.preset.precision, max_steps=cfg.train.max_steps or -1,
+        max_epochs=cfg.train.max_epochs or -1, accumulate_grad_batches=cfg.preset.accum_grad_batches,
+        gradient_clip_val=cfg.optim.grad_clip, val_check_interval=interval,
+        check_val_every_n_epoch=None if isinstance(interval, int) and not isinstance(interval, bool) else 1,
+        log_every_n_steps=t.log_every_n_steps, enable_checkpointing=False, logger=False,
+        use_distributed_sampler=False)
+
+
+def save_in_place(checkpoint, path, saver) -> None:
+    """Write ``checkpoint`` next to its destination and rename it into place.
+
+    Lightning's default serialises the whole checkpoint into memory, then writes it to a temporary file in ``$TMPDIR``
+    and moves that to the checkpoint directory. For this model that is about 4.5 GB of RAM plus 4.5 GB of ``$TMPDIR``
+    per save (``/tmp`` is often a RAM-backed tmpfs), and across filesystems the move is a second full copy that is
+    not atomic. Here the file is streamed to ``<name>.<random>.tmp`` in the destination directory and renamed, so a
+    reader never sees a partial ``.ckpt`` and nothing is staged elsewhere."""
+    import os
+    import uuid
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        saver(checkpoint, tmp)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def make_checkpoint_io():
+    import torch
+    from lightning.pytorch.plugins.io import TorchCheckpointIO
+
+    class InPlaceCheckpointIO(TorchCheckpointIO):
+        def save_checkpoint(self, checkpoint, path, storage_options=None):
+            if storage_options is not None or "://" in str(path):      # async / remote saves keep Lightning's path
+                return super().save_checkpoint(checkpoint, path, storage_options=storage_options)
+            save_in_place(checkpoint, path, torch.save)
+
+    return InPlaceCheckpointIO()
+
+
+def clean_stale_checkpoint_tmp(run_dir: Path) -> int:
+    """Remove ``*.ckpt.<random>.tmp`` files a killed save left behind (rank zero, at start)."""
+    n = 0
+    for p in (run_dir / rm.FILES["checkpoints"]).glob("*.ckpt.*.tmp"):
+        p.unlink(missing_ok=True)
+        n += 1
+    return n
+
+
 def build_trainer(ctx: RunContext):
     import lightning.pytorch as pl
     from nemo.utils.exp_manager import exp_manager
 
     cfg = ctx.cfg
-    t = cfg.trainer
-    trainer = pl.Trainer(
-        devices=t.devices, num_nodes=t.num_nodes, accelerator=t.accelerator, strategy=t.strategy,
-        precision=cfg.preset.precision, max_steps=cfg.train.max_steps or -1,
-        max_epochs=cfg.train.max_epochs or -1, accumulate_grad_batches=cfg.preset.accum_grad_batches,
-        gradient_clip_val=cfg.optim.grad_clip, val_check_interval=cfg.train.val_check_interval,
-        log_every_n_steps=t.log_every_n_steps, enable_checkpointing=False, logger=False,
-        use_distributed_sampler=False)
+    trainer = pl.Trainer(**trainer_kwargs(cfg), plugins=[make_checkpoint_io()])
     exp = OmegaConf.create({
         "explicit_log_dir": str(ctx.run_dir), "exp_dir": None, "name": cfg.run.name, "version": "",
         "create_wandb_logger": bool(cfg.logging.wandb.enabled),
         "wandb_logger_kwargs": {"project": cfg.logging.wandb.project, "entity": cfg.logging.wandb.entity},
         "resume_if_exists": cfg.run.resume != "never", "resume_ignore_no_checkpoint": True,
+        # NeMo's default name is "<name>--{monitor:.4f}-{epoch}": no step, so nothing downstream (run manifest,
+        # `itf average --min-step-separation`) could tell checkpoints apart by step
         "checkpoint_callback_params": {"dirpath": str(ctx.run_dir / "checkpoints"), "monitor": cfg.train.monitor,
+                                      "filename": checkpoint_filename(cfg.run.name, cfg.train.monitor),
                                       "mode": cfg.train.monitor_mode, "save_top_k": cfg.train.save_top_k,
                                       "always_save_nemo": False, "save_last": True},
         "max_time_per_run": None,
     })
+    if rm.is_rank_zero():
+        clean_stale_checkpoint_tmp(ctx.run_dir)
+    keep = snapshot_run_dir(ctx.run_dir) if rm.is_rank_zero() else None
     exp_manager(trainer, exp)
-    # exp_manager moves pre-existing files of a fresh (non-resumed) log dir into run_N/: re-write run files
-    if rm.is_rank_zero() and not (ctx.run_dir / rm.FILES["state"]).is_file():
-        from .prepare import write_run_files
-        write_run_files(ctx, ctx.gate, ctx.world_size, ctx.data_source)
+    if keep is not None:
+        restore_run_dir(ctx, keep)
     # lab behaviour: ModelCheckpoint must run after the callback that publishes val_wer_avg
     trainer.callbacks.append(make_macro_wer_callback())
     if cfg.train.monitor == "val_macro_wer":   # macro over (language, mode) validation loaders named <lang>-<mode>
@@ -74,6 +143,29 @@ def build_trainer(ctx: RunContext):
         trainer.callbacks.append(make_selection_callback(OmegaConf.to_container(base) if base else None))
     trainer.callbacks.sort(key=lambda c: isinstance(c, pl.callbacks.ModelCheckpoint))   # NeMoModelCheckpoint subclasses it
     return trainer
+
+
+def snapshot_run_dir(run_dir: Path) -> dict:
+    """What must survive ``exp_manager``: on global rank zero it moves every file at the top of the log dir (run
+    state, resolved config, the launcher itself) into a new ``run_N/`` at each start, fresh or resumed."""
+    sf = run_dir / rm.FILES["state"]
+    return {"state": rm.read(run_dir) if sf.is_file() else None,
+            "run_dirs": {p.name for p in run_dir.glob("run_*") if p.is_dir()}}
+
+
+def restore_run_dir(ctx: RunContext, keep: dict) -> None:
+    """Re-write the run files with the state they had (status, created_at, parameter report, contract result) and
+    put the launcher back, so `bash train.sh` / `sbatch train.sbatch` still resumes the run from the same path."""
+    import shutil
+
+    from .prepare import write_run_files
+    d = ctx.run_dir
+    if not (d / rm.FILES["state"]).is_file():
+        write_run_files(ctx, ctx.gate, ctx.world_size, ctx.data_source, prev=keep["state"] or {})
+    for moved in sorted(p for p in d.glob("run_*") if p.is_dir() and p.name not in keep["run_dirs"]):
+        for name in rm.LAUNCHERS + (rm.FILES["manifest"],):
+            if (moved / name).is_file() and not (d / name).exists():
+                shutil.copy2(moved / name, d / name)
 
 
 def build_model(ctx: RunContext, trainer):
@@ -88,7 +180,8 @@ def build_model(ctx: RunContext, trainer):
     if cfg.adapter.enabled:
         add_adapters(model, cfg.adapter)
     report = apply_regime(model.named_parameters(), cfg.regime)
-    report.write(ctx.run_dir / rm.FILES["params"])
+    if rm.is_rank_zero():
+        report.write(ctx.run_dir / rm.FILES["params"])
     print(report.text())
     print(f"pinned {pin_frozen_batchnorm(model)} frozen BatchNorm modules to eval (running stats must not drift)")
     rm.update(ctx.run_dir, parameter_report={k: getattr(report, k) for k in ("total", "trainable", "fraction")})
@@ -124,6 +217,10 @@ def run_training(ctx: RunContext):
     from ..compat import plugin
 
     cfg = ctx.cfg
+    if rm.is_rank_zero():
+        from .prepare import check_disk_space
+        for w in check_disk_space(cfg, ctx.model_info.path, ranks=max(1, ctx.world_size // max(1, int(cfg.trainer.num_nodes)))):
+            print("warning:", w, file=sys.stderr)
     runtime = plugin.apply(allow_untested=cfg.runtime.allow_untested, flags=tuple(cfg.runtime.capabilities),
                            canonical=str(cfg.runtime.canonical.nemo), compatible=tuple(cfg.runtime.compatible_nemo))
     rt = rm.collect_runtime(runtime.nemo_version, cfg.runtime.allow_untested)

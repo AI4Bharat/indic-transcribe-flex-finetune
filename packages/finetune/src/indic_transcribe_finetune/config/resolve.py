@@ -15,7 +15,20 @@ from ..errors import ConfigError
 ALLOWED_TOP = {"run", "runtime", "base_model", "regime", "preset", "recipe", "recipe_table", "data",
                "flex", "tokenizer", "adapter", "lora", "optim", "train", "spec_augment", "trainer",
                "model_overrides", "security", "logging", "cluster", "_meta"}
-_SECRET = re.compile(r"(token|secret|password|api_?key|passwd|credential)", re.I)
+#: unknown key contains <word> -> what the user was probably looking for
+_KEY_HINTS = {
+    "batch": "The micro-batch is set by the preset: preset.max_cuts (examples per batch), preset.batch_duration (seconds of "
+             "audio per batch), preset.max_duration (longest clip) and preset.accum_grad_batches (micro-batches per optimizer step)",
+    "learning_rate": "The learning rate is optim.lr",
+    "epochs": "Run length is train.max_steps or train.max_epochs",
+}
+REDACTED = "<redacted>"
+#: whole words that mark a key as a credential (keys are split on non-alphanumerics and camelCase first)
+_SECRET_WORDS = frozenset({"secret", "secrets", "password", "passwd", "passphrase", "credential", "credentials", "apikey"})
+_KEY_QUALIFIERS = frozenset({"api", "access", "private", "secret", "auth", "signing", "encryption"})    # "<qualifier>_key"
+#: "<x>_token" keys that name a vocabulary item, not a credential
+_VOCAB_TOKEN_PREFIXES = frozenset({"bos", "eos", "sos", "eot", "pad", "unk", "sep", "cls", "mask", "blank", "start",
+                                   "end", "stop", "special", "prompt", "space", "boundary"})
 
 
 def _cfg_dir() -> Path:
@@ -40,12 +53,16 @@ def load_config(base: str, regime: str, preset: str, recipe: str = "mid", cluste
     if sets:
         parts.append(OmegaConf.from_dotlist(list(sets)))
     cfg = OmegaConf.merge(*parts)
+    if cluster:
+        apply_cluster_defaults(cfg, OmegaConf.load(_cfg_dir() / "config.yaml").trainer)
     unknown = sorted(set(cfg.keys()) - ALLOWED_TOP)
     if unknown:
         raise ConfigError(f"unknown top-level config keys {unknown}; allowed: {sorted(ALLOWED_TOP)}")
     bad = _unknown_nested(OmegaConf.load(_cfg_dir() / "config.yaml"), cfg)
     if bad:
-        raise ConfigError(f"unknown config key(s) {bad} (a typo would be silently ignored); see docs/finetune/configuration.md")
+        hints = sorted({h for k in bad for word, h in _KEY_HINTS.items() if word in k})
+        raise ConfigError(f"unknown config key(s) {bad} (a typo would be silently ignored); see docs/finetune/configuration.md"
+                          + "".join(f". {h}" for h in hints))
     return apply_recipe_defaults(cfg)
 
 
@@ -65,6 +82,23 @@ def _unknown_nested(default, cfg, path="") -> list[str]:
     return out
 
 
+def apply_cluster_defaults(cfg: DictConfig, default_trainer) -> None:
+    """With ``--cluster slurm`` the Lightning trainer must describe the allocation the launcher requests: Lightning
+    compares ``num_nodes`` with ``SLURM_NNODES`` and ``devices`` with ``--ntasks-per-node`` and refuses to start on a
+    mismatch (``num_nodes=1`` against ``--nodes=2``). Values the user set explicitly are left alone; a multi-node
+    torchrun launch gets ``num_nodes`` from ``cluster.nnodes``."""
+    c, t = cfg.get("cluster"), cfg.get("trainer")
+    if not c or t is None:
+        return
+    if c.get("kind") == "slurm":
+        if t.num_nodes == default_trainer.num_nodes:
+            t.num_nodes = int(c.get("nodes", 1))
+        if t.devices == default_trainer.devices:
+            t.devices = int(c.get("gpus_per_node", 1))
+    elif c.get("kind") == "torchrun" and t.num_nodes == default_trainer.num_nodes:
+        t.num_nodes = int(c.get("nnodes", 1))
+
+
 def apply_recipe_defaults(cfg: DictConfig) -> DictConfig:
     """Fill optim.lr / warmup / max_steps / val interval from the recipe table when left null."""
     tbl = cfg.get("recipe_table")
@@ -78,9 +112,9 @@ def apply_recipe_defaults(cfg: DictConfig) -> DictConfig:
     if cfg.train.max_steps is None and cfg.train.max_epochs is None:
         cfg.train.max_steps = tbl.max_steps
     if cfg.train.val_check_interval is None:
-        # Lightning counts val_check_interval in BATCHES per epoch (not optimizer steps, and one step is accum_grad_batches
-        # batches), so max_steps // 10 batches is always <= max_steps // 10 steps: short runs validate (and keep a best
-        # checkpoint) at least once; long runs keep the recipe-table cadence.
+        # val_check_interval counts training BATCHES across epochs (train.run passes check_val_every_n_epoch=None), and one
+        # optimizer step is accum_grad_batches batches, so max_steps // 10 batches is always <= max_steps // 10 steps:
+        # short runs validate (and keep a best checkpoint) at least once; long runs keep the recipe-table cadence.
         interval = int(tbl.val_check_interval)
         if cfg.train.max_steps:
             interval = min(interval, max(1, int(cfg.train.max_steps) // 10))
@@ -99,12 +133,66 @@ def config_hash(cfg: DictConfig) -> str:
     return hashlib.sha256(json.dumps(plain, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
-def redact(obj):
+def is_secret_key(key) -> bool:
+    """True for keys that name a credential: ``hf_token``, ``HF_TOKEN``, ``api_key``, ``wandbApiKey``, ``password``...
+
+    Matching is by whole word, never by substring: ``tokenizer``, ``pretokenize``, ``max_tokens``, ``token_len`` and
+    ``bos_token`` are configuration, and redacting them breaks the run that reloads the saved config.
+    """
+    words = [w for w in re.split(r"[^a-z0-9]+", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key)).lower()) if w]
+    if not words:
+        return False
+    if _SECRET_WORDS & set(words):
+        return True
+    if any(a in _KEY_QUALIFIERS and b == "key" for a, b in zip(words, words[1:])):
+        return True
+    return words[-1] == "token" and (len(words) == 1 or words[-2] not in _VOCAB_TOKEN_PREFIXES)
+
+
+def _mask(obj):
+    """Everything under a credential key: strings and numbers are masked; booleans, nulls and empty strings carry no secret."""
     if isinstance(obj, dict):
-        return {k: ("<redacted>" if _SECRET.search(str(k)) and v else redact(v)) for k, v in obj.items()}
+        return {k: _mask(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_mask(v) for v in obj]
+    if isinstance(obj, bool) or obj is None or obj == "":
+        return obj
+    return REDACTED
+
+
+def redact(obj):
+    """Copy of ``obj`` with the values of credential keys (see :func:`is_secret_key`) replaced by ``<redacted>``.
+    Idempotent. The saved ``resolved_config.yaml`` is this copy, and it is what every launched rank trains from."""
+    if isinstance(obj, dict):
+        return {k: (_mask(v) if is_secret_key(k) else redact(v)) for k, v in obj.items()}
     if isinstance(obj, list):
         return [redact(v) for v in obj]
     return obj
+
+
+_MAP_STYLE_TYPES = ("nemo", "lhotse")       # input_cfg entry types NeMo reads as a finite, map-style dataset
+
+
+def _map_style(train_ds: dict) -> bool:
+    """True when NeMo reads the training source as a map-style dataset (it then splits batches across ranks itself)."""
+    if train_ds.get("is_tarred") or train_ds.get("shar_path") is not None:
+        return False
+    ic = train_ds.get("input_cfg")
+    if ic is None:
+        return train_ds.get("manifest_filepath") is not None
+    if isinstance(ic, (str, Path)):           # a path NeMo will open itself: its entries are unknown here
+        return False
+    ic = OmegaConf.to_container(ic, resolve=True) if OmegaConf.is_config(ic) else ic
+
+    def flat(es):
+        for e in es or []:
+            if isinstance(e, dict) and isinstance(e.get("input_cfg"), list):
+                yield from flat(e["input_cfg"])
+            else:
+                yield e
+    entries = list(flat(ic))
+    return bool(entries) and all(isinstance(e, dict) and e.get("type", "nemo") in _MAP_STYLE_TYPES
+                                 and not e.get("tarred_audio_filepaths") and not e.get("shar_path") for e in entries)
 
 
 def compute_model_overrides(cfg: DictConfig) -> dict:
@@ -122,9 +210,23 @@ def compute_model_overrides(cfg: DictConfig) -> dict:
     if d.shar_path is not None:
         train_ds["shar_path"] = d.shar_path
     if d.input_cfg is not None:
-        train_ds["input_cfg"] = d.input_cfg
+        ic = d.input_cfg
+        if isinstance(ic, str) and Path(ic).is_file():      # hand NeMo the list itself, paths absolute (see load_input_cfg)
+            from ..data.gate import load_input_cfg
+            ic = load_input_cfg(ic)
+        train_ds["input_cfg"] = ic
     # the released config's own train_ds may say is_tarred: true; the lhotse tarred path needs both keys
     train_ds["is_tarred"] = d.tarred.tarred_audio_filepaths is not None
+    if _map_style(train_ds):
+        # A map-style source (flat manifests, directly or as input_cfg entries) is split across ranks by lhotse: rank r
+        # takes every world_size-th batch of ONE batch sequence, which needs the same shuffle on every rank. NeMo's
+        # default sampler seed (shard_seed "trng") is a different true-random seed per process, so with more than one
+        # rank each rank cut its own sequence: some clips were read by several ranks, about a third by none, and the
+        # ranks reached the end of an epoch at different batches. The rank that finished first stepped the optimizer and
+        # entered the epoch-end callbacks alone, its collectives no longer lined up with the other ranks' (the next
+        # broadcast delivered another call's bytes) and training died. Tarred / SHAR sources are iterable and infinite,
+        # every rank reads its own stream, and NeMo's per-process randomisation is right for them: left alone.
+        train_ds["shard_seed"] = int(cfg.run.seed)
     if not train_ds["is_tarred"]:
         train_ds["tarred_audio_filepaths"] = None
     train_ds = {k: (OmegaConf.to_container(v) if OmegaConf.is_config(v) else v) for k, v in train_ds.items()}
@@ -142,4 +244,15 @@ def compute_model_overrides(cfg: DictConfig) -> dict:
         "spec_augment": OmegaConf.to_container(cfg.spec_augment),
     }
     user = OmegaConf.to_container(cfg.model_overrides) if cfg.get("model_overrides") else {}
-    return OmegaConf.to_container(OmegaConf.merge(OmegaConf.create(ov), OmegaConf.create(user)))
+    out = OmegaConf.to_container(OmegaConf.merge(OmegaConf.create(ov), OmegaConf.create(user)))
+    tds = out["train_ds"]
+    if _map_style(tds) and tds.get("use_bucketing"):
+        # lhotse's bucketing sampler fills its buckets from a background thread when concurrent_bucketing is on (NeMo's
+        # default): which bucket is ready depends on thread timing, so even with one shard_seed every rank cuts a
+        # different batch sequence and the ranks leave the epoch at different batches (the multi-GPU desync above).
+        if (user.get("train_ds") or {}).get("concurrent_bucketing"):
+            from ..errors import ConfigError
+            raise ConfigError("model_overrides.train_ds.concurrent_bucketing=true with use_bucketing on a flat (map-style) "
+                              "source gives every DDP rank a different batch sequence; leave concurrent_bucketing unset")
+        tds["concurrent_bucketing"] = False
+    return out
