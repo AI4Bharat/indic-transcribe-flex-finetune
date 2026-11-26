@@ -9,6 +9,20 @@ from ..errors import ConfigError, PreflightError
 SOURCES = ("manifest_filepath", "tarred", "shar_path", "input_cfg")
 #: static registry for ``_target_`` (D-24). Anything else hard-fails.
 TARGET_REGISTRY = frozenset({"itf.callbacks.MacroAvgWER", "itf.callbacks.RunManifestCallback"})
+#: keys that name what a dataset reads; set through ``data.*`` only, where the data gate binds them to the attestation
+#: noise_path / rir_path: audio NeMo mixes into training examples (augmentation), also never bound by the gate
+DATA_SOURCE_KEYS = ("manifest_filepath", "tarred_audio_filepaths", "shar_path", "input_cfg", "cuts_path", "noise_path", "rir_path")
+
+
+def check_no_data_source_overrides(cfg) -> None:
+    """``model_overrides`` is merged into the NeMo dataset config after the data gate has checked ``data.*``: a data
+    source given there would be trained on without ever being bound to the attestation. Refuse it."""
+    mo = cfg.get("model_overrides") or {}
+    bad = [f"model_overrides.{ds}.{k}" for ds in ("train_ds", "validation_ds")
+           for k in DATA_SOURCE_KEYS if (mo.get(ds) or {}).get(k) is not None]
+    if bad:
+        raise ConfigError(f"{', '.join(bad)}: data sources are set through data.* (data.manifest_filepath, data.tarred.*, "
+                          "data.shar_path, data.input_cfg, data.validation_manifest), where the data gate checks them")
 
 
 def _walk_targets(node, path=""):
@@ -50,6 +64,24 @@ def check_data_source(data: DictConfig) -> str:
     return set_[0]
 
 
+def check_run_length(cfg, src: str) -> None:
+    """Tarred and SHAR sources are infinite streams (NeMo repeats them), so an epoch never ends: with ``data.tarred``
+    itf caps one epoch at max_steps x accum batches (train.run.trainer_kwargs), and without max_steps that cap is ONE
+    optimizer step per epoch; SHAR / packed input_cfg runs would never stop. Such a run needs train.max_steps."""
+    if (cfg.train.get("max_steps") or 0) > 0 or not cfg.train.get("max_epochs"):
+        return                  # max_steps -1 is Lightning's "no step limit": the same as unset here
+    streamed = src in ("tarred", "shar_path")
+    if src == "input_cfg":
+        from ..data.gate import input_cfg_entries
+        try:
+            streamed = any(e.get("tarred_audio_filepaths") or e.get("shar_path") for e in input_cfg_entries(cfg.data))
+        except Exception:  # noqa: BLE001  (an unreadable input_cfg is the gate's to report)
+            streamed = False
+    if streamed:
+        raise ConfigError(f"train.max_epochs={cfg.train.max_epochs} without train.max_steps: a {src} source is an endless "
+                          "stream (no epoch end), set train.max_steps instead")
+
+
 def check_flex_preflight(cfg: DictConfig) -> list[str]:
     """D-18: flex native-only fine-tuning is an error unless a documented exception applies.
 
@@ -69,7 +101,9 @@ def check_flex_preflight(cfg: DictConfig) -> list[str]:
     if exc == "uncertified":
         return ["flex_modes_unverified"]
     if exc == "teacher_consistency":
-        return []  # v1.1 mechanism; accepted as declared, certification still required downstream
+        # planned for v1.1 and not implemented: nothing protects the ITN / romanized modes, so the run is stamped exactly
+        # like an uncertified one (it used to pass unflagged)
+        return ["flex_modes_unverified"]
     if exc == "frozen_decoder_with_replay":
         if cfg.regime.trains_decoder:
             raise PreflightError("frozen_decoder_with_replay requires a regime that does not train the decoder "
@@ -81,7 +115,7 @@ def check_flex_preflight(cfg: DictConfig) -> list[str]:
     if not ok_modes:
         raise PreflightError(
             "native-only (or insufficient mode replay) fine-tuning of Flex would erase the ITN/romanized "
-            f"modes (D-18). mode_share={share}; need itn>={f.itn_replay_min_ratio}, "
+            f"modes. mode_share={share}; need itn>={f.itn_replay_min_ratio}, "
             f"romanized>={f.romanized_replay_min_ratio}, itn+romanized>={f.mode_replay_min_ratio}. "
             "Add replay data, use a decoder-frozen regime with replay, or set "
             "flex.preservation_exception=uncertified (export is stamped flex_modes_unverified).")
@@ -109,15 +143,17 @@ def validate(cfg: DictConfig) -> dict:
         raise ConfigError(f"missing required config values: {missing}")
     warnings = []
     if cfg.tokenizer.extension.enabled:
-        raise ConfigError("tokenizer.extension.enabled=true: automatic extension is not available in v1 (D-19; v1.1)")
+        raise ConfigError("tokenizer.extension.enabled=true: automatic extension is not available in v1 (planned for v1.1)")
     if cfg.lora.enabled:
-        raise ConfigError("lora.enabled=true: LoRA is not shipped in v1 (D-20); use regime adapter_linear")
+        raise ConfigError("lora.enabled=true: LoRA is not shipped in v1; use regime adapter_linear")
     if cfg.security.hydra_target_policy != "registry_only":
         raise ConfigError("security.hydra_target_policy must be registry_only")
     if cfg.tokenizer.expected_vocab_size != cfg.base_model.vocab_size:
         raise ConfigError("tokenizer.expected_vocab_size differs from base_model.vocab_size")
     check_targets(cfg)
+    check_no_data_source_overrides(cfg)
     src = check_data_source(cfg.data)
+    check_run_length(cfg, src)
     vm = cfg.data.get("validation_manifest")
     if not vm or (OmegaConf.is_config(vm) and len(vm) == 0):
         raise PreflightError("data.validation_manifest is required: a non-empty DEV/validation manifest (never a TEST split); "
@@ -128,7 +164,7 @@ def validate(cfg: DictConfig) -> dict:
         raise ConfigError("regime adapter_linear requires adapter.enabled=true")
     if cfg.preset.regime_hint != cfg.regime.name:
         warnings.append(f"preset {cfg.preset.name} is tuned for regime {cfg.preset.regime_hint}, "
-                        f"not {cfg.regime.name}; run `itf profile-oom` before long runs")
+                        f"not {cfg.regime.name}; watch the first steps for CUDA out-of-memory before a long run")
     if not cfg.preset.get("verified", False):
         warnings.append(f"preset {cfg.preset.name} is unverified on real hardware (conservative start)")
     if cfg.optim.lr is None:

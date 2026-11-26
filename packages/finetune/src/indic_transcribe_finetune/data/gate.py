@@ -7,7 +7,9 @@ run's ``inputs.lock.json``. An explicit override yields ``UNVERIFIED``, never ``
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -102,97 +104,292 @@ def _flat_paths(v) -> list:
     return _as_list(v)
 
 
-def _input_entries(data_cfg, files: list | None = None):
+_BRACE = re.compile(r"(?:_OP_|\{)(\d+)\.\.(\d+)(?:_CL_|\})")
+_PATH_KEYS = ("manifest_filepath", "tarred_audio_filepaths", "shar_path", "cuts_path")
+PACK_INDEX = "pack_index.json"
+
+
+def expand_shards(pattern: str) -> list[str]:
+    """NeMo shard pattern -> file names: ``audio__OP_0..3_CL_.tar`` or ``audio_{0..3}.tar`` (one range per path)."""
+    m = _BRACE.search(str(pattern))
+    if not m:
+        return [str(pattern)]
+    lo, hi = int(m.group(1)), int(m.group(2))
+    return [str(pattern)[:m.start()] + str(k) + str(pattern)[m.end():] for k in range(lo, hi + 1)]
+
+
+def _absolutise(v, base: Path):
+    if isinstance(v, str):
+        return v if (Path(v).is_absolute() or "://" in v) else str(base / v)
+    if isinstance(v, (list, tuple)):
+        return [_absolutise(x, base) for x in v]
+    return v
+
+
+def load_input_cfg(path: str | Path) -> list[dict]:
+    """Read an ``input_cfg`` YAML into the list NeMo expects, with every path made absolute.
+
+    NeMo (3.0.0 / 3.1.0) reads such a file as a bare list of entries and resolves relative paths against the process
+    working directory. `itdb` writes paths relative to the YAML file (so a pack can be moved), and its first releases
+    wrapped the list as ``{input_cfg: [...], metadata: {...}}``, which NeMo cannot read. Both shapes are accepted here
+    and paths are resolved against the YAML's own directory, so `itf` can hand NeMo an inline list that works from
+    any working directory."""
+    import yaml
+    path = Path(path)
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if isinstance(doc, dict) and isinstance(doc.get("input_cfg"), list):
+        doc = doc["input_cfg"]
+    if not isinstance(doc, list) or not doc or not all(isinstance(e, dict) for e in doc):
+        raise GateError(f"{path}: an input_cfg file must be a non-empty YAML list of dataset entries "
+                        "(or the mapping {input_cfg: [...]} written by older itdb versions)")
+    base = path.resolve().parent
+
+    def fix(e: dict) -> dict:
+        out = {}
+        for k, v in e.items():
+            if k in _PATH_KEYS:
+                out[k] = _absolutise(v, base)
+            elif k == "input_cfg" and isinstance(v, list):
+                out[k] = [fix(x) for x in v]
+            elif k == "input_cfg" and isinstance(v, str):
+                out[k] = load_input_cfg(_absolutise(v, base))
+            else:
+                out[k] = v
+        return out
+    return [fix(e) for e in doc]
+
+
+def input_cfg_entries(data_cfg) -> list[dict]:
+    """The (flattened) dataset entries of ``data.input_cfg``: a YAML path, or an inline list."""
     ic = data_cfg.get("input_cfg")
     if not ic:
         return []
     if isinstance(ic, (str, Path)):
-        if Path(str(ic)).is_file():
-            import yaml
-            if files is not None:
-                files.append(str(ic))       # the input_cfg file itself is part of what is consumed
-            return yaml.safe_load(Path(str(ic)).read_text()) or []
-        return []
-    from omegaconf import OmegaConf
-    return (OmegaConf.to_container(ic, resolve=True) if hasattr(ic, "_get_node") else ic) or []
+        if not Path(str(ic)).is_file():
+            raise GateError(f"data.input_cfg file not found: {ic}")
+        entries = load_input_cfg(ic)
+    else:
+        from omegaconf import OmegaConf
+        entries = (OmegaConf.to_container(ic, resolve=True) if hasattr(ic, "_get_node") else ic) or []
+    flat = []
+
+    def walk(es):
+        for e in es:
+            if isinstance(e, dict) and isinstance(e.get("input_cfg"), list):
+                walk(e["input_cfg"])
+            elif isinstance(e, dict):
+                flat.append(e)
+    walk(entries)
+    return flat
 
 
-def shar_dirs(data_cfg) -> list[str]:
-    """Every SHAR directory the run consumes (data.shar_path and input_cfg shar_path entries)."""
-    if data_cfg is None:
-        return []
-    out = _flat_paths(data_cfg.get("shar_path"))
-    for e in _input_entries(data_cfg):
-        if isinstance(e, dict) and e.get("shar_path"):
-            out += _flat_paths(e["shar_path"])
-    return out
+def training_sources(data_cfg) -> dict:
+    """What the run reads: {"train": [flat manifests], "dev": [flat validation manifests], "packed": [entries]} where a
+    packed entry is {"fmt": "nemo_tar", "manifests": [...], "tars": [...]} or {"fmt": "shar", "dir": path}."""
+    src = {"train": _flat_paths(data_cfg.get("manifest_filepath")), "dev": _flat_paths(data_cfg.get("validation_manifest")),
+           "packed": []}
 
-
-def _is_index_file(p: Path) -> bool:
-    n = p.name
-    return n in ("shar_index.json", "manifest.json") or n.endswith((".jsonl", ".jsonl.gz", ".jsonl.zst"))
-
-
-def verify_shar_binding(shar_dir: str, listed: list[str]) -> list[str]:
-    """Listed files must lie inside ``shar_dir`` and cover every index/manifest file of that directory."""
-    d = Path(shar_dir)
-    if not d.is_dir():
-        return [f"SHAR directory not found: {shar_dir}"]
-    root = d.resolve()
-    inside = {Path(f).resolve() for f in listed if root in Path(f).resolve().parents}
-    index = {p.resolve() for p in root.rglob("*") if p.is_file() and _is_index_file(p)}
-    out = [] if index else [f"SHAR directory {shar_dir} contains no index/manifest files to bind"]
-    for p in sorted(index - inside):
-        out.append(f"SHAR index file {p} is not listed in data.gate.manifest_files (listed files must cover the directory's index)")
-    return out
-
-
-def consumed_manifests(data_cfg) -> tuple[list[str], list[str]]:
-    """(manifest files the run will consume, reasons the source cannot be bound automatically)."""
-    files, why = [], []
-    if data_cfg is None:
-        return files, ["no data config supplied: the attestation cannot be bound to the training source"]
-    files += _flat_paths(data_cfg.get("manifest_filepath"))
-    files += _flat_paths(data_cfg.get("validation_manifest"))      # validation data is consumed too: bind it
-    tarred = data_cfg.get("tarred") or {}
-    files += _flat_paths(tarred.get("manifest_filepath"))
-    entries = _input_entries(data_cfg, files)
-    found = False
-    for e in entries:
-        if isinstance(e, dict):
-            for key in ("manifest_filepath", "shar_path"):
-                if e.get(key):
-                    found = True
-                    if key == "manifest_filepath":
-                        files += _flat_paths(e[key])
-    if data_cfg.get("input_cfg") and not found and not files:
-        why.append("input_cfg lists no manifest_filepath entries that can be bound")
-    return files, why
-
-
-def verify_source_binding(att: dict, data_cfg, manifest_files: dict) -> list[str]:
-    """Every consumed manifest (train AND validation) must be covered by an attested split hash; every SHAR
-    directory must be covered by listed files that lie inside it."""
-    files, why = consumed_manifests(data_cfg)
-    attested = set((att.get("split_manifest_hashes") or {}).values())
-    covered = {str(v) for v in manifest_files.values()}
-    out = []
-    for w in why:
-        if not covered:
-            out.append(f"source not bound: {w}")
-    sdirs = shar_dirs(data_cfg)
-    for sd in sdirs:
-        if not covered:
-            out.append(f"source not bound: SHAR directory {sd}: list its index/manifest files in data.gate.manifest_files")
+    def tarred(manifests, tars):
+        src["packed"].append({"fmt": "nemo_tar",
+                              "manifests": [f for p in _flat_paths(manifests) for f in expand_shards(p)],
+                              "tars": [f for p in _flat_paths(tars) for f in expand_shards(p)]})
+    t = data_cfg.get("tarred") or {}
+    if t.get("tarred_audio_filepaths") is not None or t.get("manifest_filepath") is not None:
+        tarred(t.get("manifest_filepath"), t.get("tarred_audio_filepaths"))
+    for d in _flat_paths(data_cfg.get("shar_path")):
+        src["packed"].append({"fmt": "shar", "dir": d})
+    for e in input_cfg_entries(data_cfg):
+        why = _entry_mismatch(e)
+        if why:                 # bind exactly what NeMo will read: it dispatches on `type`, not on which keys are present
+            src["packed"].append({"fmt": "unknown", "entry": {k: v for k, v in e.items() if k not in ("weight", "tags")},
+                                  "why": why})
+            continue
+        if e.get("shar_path"):
+            src["packed"] += [{"fmt": "shar", "dir": d} for d in _flat_paths(e["shar_path"])]
+        elif e.get("tarred_audio_filepaths"):
+            tarred(e.get("manifest_filepath"), e["tarred_audio_filepaths"])
+        elif e.get("manifest_filepath"):
+            src["train"] += _flat_paths(e["manifest_filepath"])
         else:
-            out += verify_shar_binding(sd, sorted(covered))
-    if not files and not covered and not sdirs:
-        out.append("source not bound: no consumed manifest could be identified")
-    for f in files:
-        if not Path(f).is_file():
-            out.append(f"consumed manifest not found: {f}")
-        elif sha256_file(f) not in attested:
-            out.append(f"consumed manifest {f} is not covered by the attestation (hash matches no attested split)")
+            src["packed"].append({"fmt": "unknown", "entry": {k: v for k, v in e.items() if k not in ("weight", "tags")}})
+    return src
+
+
+#: input_cfg entry type -> the source keys NeMo's parser for that type reads (nemo/nemo_tarred: read_nemo_manifest;
+#: lhotse/lhotse_shar: read_lhotse_manifest, which reads shar_path when set, else cuts_path). cuts_path is never bindable.
+_TYPE_KEYS = {"nemo": ({"manifest_filepath"}, {"manifest_filepath", "tarred_audio_filepaths"}),
+              "nemo_tarred": ({"manifest_filepath"}, {"manifest_filepath", "tarred_audio_filepaths"}),
+              "lhotse": ({"shar_path"},), "lhotse_shar": ({"shar_path"},)}
+
+
+def _entry_mismatch(e: dict) -> str | None:
+    """Why an input_cfg entry cannot be bound, or None. The gate must see the same source NeMo reads."""
+    keys = {k for k in _PATH_KEYS if e.get(k) is not None}
+    allowed = _TYPE_KEYS.get(e.get("type"))
+    if allowed is None:
+        return f"input_cfg entry type {e.get('type')!r} is not one the data gate can bind ({', '.join(_TYPE_KEYS)})"
+    if keys not in allowed:
+        return (f"input_cfg entry of type {e['type']!r} names {sorted(keys)}; NeMo reads {' or '.join(map(str, map(sorted, allowed)))} "
+                "for that type, and any other source key would be read unchecked or ignored")
+    return None
+
+
+def find_pack_root(path: str | Path) -> Path | None:
+    """Nearest parent directory holding ``pack_index.json`` (the ``packed/`` directory written by `itdb`)."""
+    p = Path(path).resolve()
+    for d in (p, *p.parents):
+        if (d / PACK_INDEX).is_file():
+            return d
+    return None
+
+
+class _Packs:
+    """pack_index.json of each pack root, read once and checked against the attestation."""
+
+    def __init__(self, att: dict):
+        self.att, self.cache = att, {}
+
+    def family(self, directory: Path, fmt: str) -> tuple[dict | None, Path | None, str | None]:
+        """(family record, pack root, reason-if-unbound) for a consumed family directory."""
+        root = find_pack_root(directory)
+        if root is None:
+            return None, None, f"{directory} is not inside an itdb pack (no {PACK_INDEX} in any parent directory)"
+        if root not in self.cache:
+            raw = (root / PACK_INDEX).read_bytes()
+            want = self.att.get("pack_index_sha256")
+            if not want:
+                self.cache[root] = (None, "the attestation carries no pack_index_sha256: it cannot bind a packed source")
+            elif sha256_bytes(raw) != want:
+                self.cache[root] = (None, f"{root / PACK_INDEX} is not the pack index this attestation was issued for "
+                                          "(sha256 differs: the pack changed after QA, or it is another pack)")
+            else:
+                self.cache[root] = (json.loads(raw), None)
+        idx, why = self.cache[root]
+        if idx is None:
+            return None, root, why
+        rel = Path(directory).resolve().relative_to(root).as_posix()
+        for key, fam in idx.get("families", {}).items():
+            if (fam.get(fmt) or {}).get("dir") == rel:
+                return {**fam, "key": key}, root, None
+        return None, root, f"{directory} is not a {fmt} family of the attested pack {root}"
+
+
+def verify_packed_entry(entry: dict, packs: _Packs, role: str = "train") -> list[str]:
+    """Bind one tarred / SHAR source to the attestation through ``pack_index_sha256`` (see docs/finetune/data.md).
+
+    Cheap hashes only: the sharded manifests (NeMo-tar) and the cuts files (SHAR). The audio tars are checked for
+    presence; their bytes are covered by ``itdb verify-attestation``, not re-hashed at every training start."""
+    fmt = entry["fmt"]
+    if fmt == "unknown":
+        return [f"input_cfg entry cannot be bound to the attestation ({entry.get('why') or 'no manifest_filepath / shar_path'}): "
+                f"{entry['entry']}"]
+    if fmt == "shar":
+        d = Path(entry["dir"])
+        if not d.is_dir():
+            return [f"SHAR directory not found: {d}"]
+        fam, root, why = packs.family(d, "shar")
+        if fam is None:
+            return [f"source not bound: {why}"]
+        out = _role(fam, role)
+        expected = set()
+        for sh in fam["shar"].get("shards", []):
+            expected |= {sh["cuts"], sh["recording"]}
+            if not (d / sh["cuts"]).is_file() or sha256_file(d / sh["cuts"]) != sh["cuts_sha256"]:
+                out.append(f"SHAR cuts file {d / sh['cuts']} is missing or differs from the attested pack index")
+            if not (d / sh["recording"]).is_file():
+                out.append(f"SHAR recording tar not found: {d / sh['recording']}")
+        stray = sorted(p.name for p in d.iterdir() if p.is_file() and p.name not in expected
+                       and p.name.startswith(("cuts.", "recording.")))
+        if stray:
+            out.append(f"SHAR directory {d} holds shard files that are not in the attested pack index: {stray[:3]}")
+        return out
+    manifests, tars = [Path(x) for x in entry["manifests"]], [Path(x) for x in entry["tars"]]
+    if not manifests or not tars:
+        return ["a tarred source needs both manifest_filepath and tarred_audio_filepaths"]
+    dirs = {t.parent for t in tars}
+    if len(dirs) != 1:
+        return [f"one tarred entry must read one shard family; found tar directories {sorted(map(str, dirs))[:3]}"]
+    d = dirs.pop()
+    fam, root, why = packs.family(d, "nemo_tar")
+    if fam is None:
+        return [f"source not bound: {why}"]
+    out = _role(fam, role)
+    n = int(fam["nemo_tar"]["n_shards"])
+    want_m = [d / "sharded_manifests" / f"manifest_{k}.json" for k in range(n)]
+    want_t = [d / f"audio_{k}.tar" for k in range(n)]
+    if [m.resolve() for m in manifests] != [m.resolve() for m in want_m] or [t.resolve() for t in tars] != [t.resolve() for t in want_t]:
+        return out + [f"tarred source {d} must read exactly shards 0..{n - 1} of the attested family "
+                      f"(sharded_manifests/manifest_<k>.json with audio_<k>.tar); got {len(manifests)} manifest(s), {len(tars)} tar(s)"]
+    missing = [str(f) for f in want_m + want_t if not f.is_file()]
+    if missing:
+        return out + [f"tarred shard file(s) not found, e.g. {missing[:2]}"]
+    h = hashlib.sha256()
+    for m in want_m:        # the family manifest is the byte concatenation of its sharded manifests, in shard order
+        h.update(m.read_bytes())
+    if h.hexdigest() != fam["nemo_tar"]["manifest_sha256"]:
+        out.append(f"sharded manifests of {d} differ from the attested pack index (data changed after QA)")
+    return out
+
+
+def _role(fam: dict, role: str) -> list[str]:
+    if fam.get("split") != role:
+        return [f"{fam['key']} is a {fam.get('split')!r} family of the pack, but it is configured as the {role} source"]
+    return []
+
+
+def verify_source_binding(att: dict, data_cfg, manifest_files: dict | None = None) -> list[str]:
+    """Bind everything the run reads to the attestation. Flat manifests by role: a training manifest must hash to the
+    attested ``train`` split and a validation manifest to ``dev`` (never ``test``: selection must not see the ruler).
+    Tarred / SHAR sources through the attested pack index (:func:`verify_packed_entry`)."""
+    if data_cfg is None:      # a bare gate block (no run config around it): data.gate.manifest_files is all there is to bind
+        return [] if manifest_files else ["source not bound: no data config supplied"]
+    try:
+        src = training_sources(data_cfg)
+    except GateError as e:
+        return [f"source not bound: {e}"]
+    hashes = att.get("split_manifest_hashes") or {}
+    out = []
+    if not src["train"] and not src["packed"]:
+        out.append("source not bound: no consumed training manifest could be identified")
+    for role, split in (("train", "train"), ("dev", "dev")):
+        for f in src[role]:
+            if not Path(f).is_file():
+                out.append(f"consumed manifest not found: {f}")
+                continue
+            h = sha256_file(f)
+            if h == hashes.get(split):
+                continue
+            other = [k for k, v in hashes.items() if v == h]
+            if other:
+                what = "training" if role == "train" else "validation"
+                out.append(f"consumed manifest {f} is the attested {other[0]!r} split, but it is configured as the "
+                           f"{what} manifest (which must be the {split!r} split)")
+            else:
+                out.append(f"consumed manifest {f} is not covered by the attestation (hash matches no attested split)")
+    packs = _Packs(att)
+    for e in src["packed"]:
+        out += verify_packed_entry(e, packs)
+    if not out:
+        out += verify_input_cfg_file(data_cfg, packs)
+    return out
+
+
+def verify_input_cfg_file(data_cfg, packs: _Packs) -> list[str]:
+    """Newer `itdb` packs record the sha256 of the ``input_cfg.<fmt>.yaml`` they emit in the (attested) pack index, which
+    also binds the sampling weights. When the configured file is that file, it must be unchanged. Other files (a copy
+    with absolute paths, a hand-written mix) are allowed: every path in them has been bound above, their weights are
+    the user's."""
+    ic = data_cfg.get("input_cfg")
+    if not isinstance(ic, (str, Path)):
+        return []
+    f = Path(str(ic)).resolve()
+    out = []
+    for root, (idx, _why) in packs.cache.items():
+        for fmt, rec in ((idx or {}).get("input_cfg") or {}).items():
+            if isinstance(rec, dict) and rec.get("sha256") and (root.parent / str(rec.get("file", ""))).resolve() == f \
+                    and sha256_file(f) != rec["sha256"]:
+                out.append(f"{f} differs from the {fmt} input_cfg recorded in the attested pack index (entries or sampling "
+                           "weights were edited after QA); use a copy under another name for a deliberate change")
     return out
 
 
