@@ -38,6 +38,14 @@ def test_scan_tree_and_cli(tmp_path, capsys):
     assert main(["scan", str(tmp_path)]) == 0
 
 
+def test_git_worktree_pointer_file_is_not_content(tmp_path):
+    """In a `git worktree` (or submodule) checkout `.git` is a file holding the absolute path of the real git dir."""
+    (tmp_path / ".git").write_text("gitdir: /ho" + "me/alice/repo/.git/worktrees/x\n")
+    assert scan_tree(tmp_path)["state"] == "pass"
+    (tmp_path / "notes.txt").write_text("see /ho" + "me/alice/repo/x\n")
+    assert [f["file"] for f in scan_tree(tmp_path)["findings"]] == ["notes.txt"]
+
+
 def test_repo_itself_is_clean():
     from pathlib import Path
     root = Path(__file__).resolve().parents[2]

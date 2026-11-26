@@ -20,7 +20,7 @@ def cell_sizes(cells: dict) -> tuple[dict, list[str]]:
             warns.append(f"cell {k}: {n} utterances / {mins:.1f} min is below the claim minimum "
                          f"({CLAIM_MIN_UTT} utt, {CLAIM_MIN_MIN:.0f} min): report as INSUFFICIENT, do not claim a metric")
         elif n < WARN_UTT:
-            warns.append(f"cell {k}: {n} utterances < {WARN_UTT} target (D-26): wide confidence")
+            warns.append(f"cell {k}: {n} utterances < {WARN_UTT} target: wide confidence")
     return flags, warns
 
 

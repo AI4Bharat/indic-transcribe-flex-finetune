@@ -93,3 +93,39 @@ def hash_tree(root: Path, skip: tuple = ("MODEL_PROVENANCE.json", "hashes.json")
                     h.update(b)
             out[p.relative_to(root).as_posix()] = h.hexdigest()
     return out
+
+
+PROVENANCE_FILE = "MODEL_PROVENANCE.json"
+
+
+def export_root(path: str | Path) -> Path | None:
+    """The export directory holding ``path`` (the directory itself or a file in it), or None if it is not an export."""
+    p = Path(path)
+    d = p if p.is_dir() else p.parent
+    return d if (d / PROVENANCE_FILE).is_file() else None
+
+
+def export_subject(path: str | Path) -> dict | None:
+    """What a gate file written about an export names: the sha256 of the export's MODEL_PROVENANCE.json (which lists
+    every exported file's sha256) and the run it was exported from. None when ``path`` is not inside an export."""
+    d = export_root(path)
+    if d is None:
+        return None
+    raw = (d / PROVENANCE_FILE).read_bytes()
+    return {"export_provenance_sha256": sha256_bytes(raw),
+            "run_id": ((json.loads(raw).get("run") or {}).get("run_id"))}
+
+
+def verify_export(path: str | Path) -> tuple[dict, str, list[str]]:
+    """(provenance, its sha256, problems): every file the provenance lists must still have its recorded sha256, and the
+    directory must hold no other file (a gate file or an edited copy left inside would be scanned as part of it)."""
+    d = export_root(path)
+    if d is None:
+        raise ItfError(f"{path} is not an itf export directory (no {PROVENANCE_FILE})")
+    raw = (d / PROVENANCE_FILE).read_bytes()
+    doc = json.loads(raw)
+    recorded = doc.get("file_sha256") or {}
+    now = hash_tree(d)
+    problems = [f"export file {n} changed or missing since `itf export`" for n, h in recorded.items() if now.get(n) != h]
+    problems += [f"export directory holds {n}, which `itf export` did not write" for n in now if n not in recorded]
+    return doc, sha256_bytes(raw), problems

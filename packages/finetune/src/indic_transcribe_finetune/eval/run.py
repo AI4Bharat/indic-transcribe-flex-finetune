@@ -35,12 +35,12 @@ def build_report(rows: list[dict], *, model: dict, manifest: dict, wall_sec: flo
 
 def evaluate(model_path: str, manifest_path: str, out_dir: str, transcriber: Callable | None = None, *,
              batch_size: int = 16, limit: int | None = None, ruler_status: str = "unspecified",
-             allow_untested: bool = False) -> dict:
-    rows = read_manifest(manifest_path, limit)
+             allow_untested: bool = False, family: str | None = None, device: str | None = None) -> dict:
+    rows = read_manifest(manifest_path, limit, family)
     if transcriber is None:
         from .transcribe import NemoTranscriber
         transcriber = NemoTranscriber(model_path, batch_size=batch_size, allow_untested=allow_untested,
-                                      workdir=out_dir)
+                                      workdir=out_dir, device=device)
     rows, wall = run_transcription(rows, transcriber)
     rep = build_report(rows, model={"path": Path(model_path).name, "sha256": sha256_file(model_path)
                                     if Path(model_path).is_file() else ""},

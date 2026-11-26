@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import struct
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,13 +83,16 @@ def save_state(path: str | Path, state: dict, metadata: dict | None = None) -> N
         off += t.nbytes
     hb = json.dumps(header, separators=(",", ":")).encode()
     hb += b" " * ((8 - len(hb) % 8) % 8)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp, "wb") as f:
-        f.write(struct.pack("<Q", len(hb)))
-        f.write(hb)
-        for k in sorted(state):
-            f.write(state[k].data)
-    tmp.replace(path)
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")     # unique: never shared with another writer
+    try:
+        with open(tmp, "wb") as f:
+            f.write(struct.pack("<Q", len(hb)))
+            f.write(hb)
+            for k in sorted(state):
+                f.write(state[k].data)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def read_header(path: str | Path) -> dict:

@@ -23,13 +23,8 @@ def export_model(fmt: str, base_nemo: str | Path, weights: str | Path, out_dir: 
         out.mkdir(parents=True, exist_ok=True)
         closure = prov.copy_licenses(license_dir, out, allow_missing_licenses)
         wb = nemo_export.checkpoint_to_weights_bytes(weights) if state is None else _state_bytes(state)
-        extra = None
-        if b".adapter_layer." in _key_blob(weights, state):
-            spec = adapter_cfg or _run_adapter_spec(weights)
-            if not spec:
-                raise ItfError("weights contain adapter parameters but no adapter spec was found "
-                               "(expected <run>/resolved_config.yaml next to checkpoints/, or pass adapter_cfg)")
-            extra = {"itf_adapters": spec}
+        spec = resolve_adapter_spec(_keys(weights, state), adapter_cfg, weights)
+        extra = {"itf_adapters": spec} if spec else None
         nemo_export.repack_nemo(base_nemo, out / "model.nemo", wb, config_extra=extra)
         (out / "metrics.json").write_text(json.dumps(metrics or {}, indent=2, sort_keys=True))
         hashes = prov.hash_tree(out)
@@ -38,13 +33,14 @@ def export_model(fmt: str, base_nemo: str | Path, weights: str | Path, out_dir: 
                                      closure=closure, hashes=hashes)
     if state is None:
         state = nemo_export.load_checkpoint_state(weights)
+    spec = resolve_adapter_spec(state, adapter_cfg, weights)      # None when the state has no adapter tensors
     if fmt == "safetensors":
         return packages.export_safetensors(base_nemo, out, state, family=family, revision=revision,
                                            license_dir=license_dir, allow_missing_licenses=allow_missing_licenses,
-                                           training_args=training_args, metrics=metrics, run=run)
+                                           training_args=training_args, metrics=metrics, run=run, adapter_cfg=spec)
     if fmt == "adapter":
         return packages.export_adapter(base_nemo, out, state, family=family, revision=revision,
-                                       adapter_cfg=adapter_cfg, license_dir=license_dir,
+                                       adapter_cfg=spec, license_dir=license_dir,
                                        allow_missing_licenses=allow_missing_licenses, run=run)
     raise ItfError(f"unknown export format {fmt!r}; expected nemo|safetensors|adapter")
 
@@ -71,7 +67,7 @@ def run_context(run_dir, base_nemo, family: str) -> dict:
     mf = d / rm.FILES["manifest"]
     return {"weights": str(last) if last else None, "revision": (cfg.get("base_model") or {}).get("revision"),
             "adapter_cfg": ({k: ad[k] for k in ("dim", "norm", "dropout", "locations")} if ad.get("enabled") else None),
-            "run": {"run_name": st.get("run_name"), "status": st.get("status"), "regime": st.get("regime"),
+            "run": {"run_name": st.get("run_name"), "run_id": st.get("run_id"), "status": st.get("status"), "regime": st.get("regime"),
                     "preset": st.get("preset"), "flags": st.get("flags"), "data_gate": st.get("data_gate"),
                     "resolved_config_sha256": st.get("resolved_config_sha256"),
                     "run_manifest_sha256": (rm_sha(mf) if mf.is_file() else None)}}
@@ -82,13 +78,26 @@ def rm_sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _key_blob(weights, state) -> bytes:
-    if state is not None:
-        return " ".join(state).encode()
-    return " ".join(nemo_export.load_checkpoint_state(weights)).encode()
+def _keys(weights, state):
+    return state if state is not None else nemo_export.load_checkpoint_state(weights)
 
 
-def _run_adapter_spec(weights) -> dict | None:
+def resolve_adapter_spec(keys, adapter_cfg: dict | None, weights=None) -> dict | None:
+    """The injection spec {dim, norm, dropout, locations} every export of an adapter-trained state must carry: without
+    it the adapters cannot be rebuilt (``norm`` pre/post changes the forward pass and cannot be read off the tensors).
+    From ``adapter_cfg`` (``--run-dir``), else the run config next to ``weights``. None when there are no adapter tensors."""
+    if not packages.has_adapter_tensors(keys):
+        return None
+    spec = adapter_cfg or (run_adapter_spec(weights) if weights is not None else None)
+    missing = [k for k in packages.ADAPTER_SPEC_KEYS if k not in (spec or {})]
+    if missing:
+        raise ItfError("weights contain adapter parameters but the adapter spec is missing or incomplete "
+                       f"(missing {missing}; expected <run>/resolved_config.yaml next to checkpoints/, or --run-dir)")
+    return {"dim": int(spec["dim"]), "norm": str(spec["norm"]), "dropout": float(spec["dropout"]),
+            "locations": [str(x) for x in spec["locations"]]}
+
+
+def run_adapter_spec(weights) -> dict | None:
     """Adapter spec of the run that produced ``weights`` (<run>/checkpoints/x.ckpt -> <run>/resolved_config.yaml)."""
     import yaml
     for d in (Path(weights).parent.parent, Path(weights).parent):

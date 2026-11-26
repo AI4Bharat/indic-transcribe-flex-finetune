@@ -124,6 +124,54 @@ def test_read_manifest_errors(tmp_path):
         read_manifest(p)
 
 
+def test_read_manifest_names_the_expected_language_codes(tmp_path):
+    """`kan` used to reach NeMo and fail there; the error now names the code to use."""
+    p = tmp_path / "m.jsonl"
+    p.write_text('{"audio_filepath":"a.flac","duration":1.0,"text":"x","lang":"kan"}\n')
+    with pytest.raises(ConfigError, match=r"m\.jsonl:1: unknown language code 'kan' \(did you mean 'kn'\?\).*ISO 639-1.*kn, not kan"):
+        read_manifest(p)
+    for bad, good in (("hin", "hi"), ("ory", "or"), ("ori", "or"), ("HI", "hi"), ("ta-IN", "ta"), ("eng", "en")):
+        p.write_text(json.dumps({"audio_filepath": "a.flac", "duration": 1.0, "text": "x", "target_lang": bad}) + "\n")
+        with pytest.raises(ConfigError, match=f"did you mean '{good}'"):
+            read_manifest(p)
+    p.write_text('{"audio_filepath":"a.flac","duration":1.0,"text":"x","lang":"xx"}\n')
+    with pytest.raises(ConfigError, match="unknown language code 'xx'\\. Use the model's codes") as e:
+        read_manifest(p)
+    assert " brx " in str(e.value) and " kn " in str(e.value)          # the full list, three-letter codes included
+    for ok in ("kn", "brx", "hne", "en"):
+        p.write_text(json.dumps({"audio_filepath": "a.flac", "duration": 1.0, "text": "x", "lang": ok}) + "\n")
+        assert read_manifest(p)[0]["lang"] == ok
+
+
+def test_relative_audio_paths_resolve_against_the_manifest(tmp_path, monkeypatch):
+    """`itdb` packed/flat manifests name audio relative to themselves; decoding goes through a manifest written in the
+    output directory, so the paths must be absolute by then."""
+    d = tmp_path / "packed" / "flat"
+    (d / "audio" / "ab").mkdir(parents=True)
+    (d / "audio" / "ab" / "x.flac").write_bytes(b"0")
+    (d / "dev.jsonl").write_text(json.dumps({"audio_filepath": "audio/ab/x.flac", "duration": 1.0, "text": "x", "lang": "hi"}) + "\n" +
+                                 json.dumps({"audio_filepath": "audio/missing.flac", "duration": 1.0, "text": "x", "lang": "hi"}) + "\n" +
+                                 json.dumps({"audio_filepath": str(tmp_path / "abs.flac"), "duration": 1.0, "text": "x", "lang": "hi"}) + "\n")
+    monkeypatch.chdir(tmp_path)
+    rows = read_manifest(d / "dev.jsonl")
+    assert rows[0]["audio_filepath"] == str((d / "audio" / "ab" / "x.flac").resolve())
+    assert rows[1]["audio_filepath"] == "audio/missing.flac" and rows[2]["audio_filepath"] == str(tmp_path / "abs.flac")
+    (tmp_path / "cwd.flac").write_bytes(b"0")                                       # found only under the current directory
+    (d / "dev.jsonl").write_text(json.dumps({"audio_filepath": "cwd.flac", "duration": 1.0, "text": "x", "lang": "hi"}) + "\n")
+    assert read_manifest(d / "dev.jsonl")[0]["audio_filepath"] == str((tmp_path / "cwd.flac").resolve())
+
+
+def test_transcriber_device_falls_back_to_cpu(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from indic_transcribe_finetune.eval import transcribe
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert transcribe.default_device() == "cpu"
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    assert transcribe.default_device() == "cuda"
+    import inspect
+    assert inspect.signature(transcribe.NemoTranscriber.__init__).parameters["device"].default is None
+
+
 def _manifest(tmp_path, n=3):
     p = tmp_path / "m.jsonl"
     rows = [{"id": f"u{i}", "audio_filepath": f"a{i}.flac", "duration": 4.0, "target_lang": "hi",
@@ -157,3 +205,31 @@ def test_evaluate_pipeline_with_fake_transcriber(tmp_path, nemo_file):
 def test_evaluate_rejects_wrong_hypothesis_count(tmp_path, nemo_file):
     with pytest.raises(ConfigError, match="hypotheses"):
         evaluate(str(nemo_file), str(_manifest(tmp_path)), str(tmp_path / "o"), transcriber=lambda e: ["x"])
+
+
+def test_mode_flags_are_parsed_strictly(tmp_path):
+    """`"itn": "yes"` (accepted by stock NeMo) used to be read as false: the row was decoded and scored as native."""
+    assert row_mode({"itn": True, "romanized": False}) == "itn" and row_mode({"mode": "romanized"}) == "romanized"
+    for bad in ({"itn": "yes"}, {"itn": "1"}, {"itn": "<|itn|>"}, {"romanized": "yes"}, {"itn": "True"}, {"itn": 1},
+                {"itn": None, "romanized": "true"}, {"itn": ["true"]}):
+        with pytest.raises(ConfigError, match="is not a mode flag"):
+            row_mode({"id": "u1", **bad})
+    with pytest.raises(ConfigError, match="unknown mode 'ITN'"):
+        row_mode({"mode": "ITN"})
+    p = tmp_path / "m.jsonl"
+    p.write_text(json.dumps({"audio_filepath": "a.flac", "duration": 1.0, "text": "x", "lang": "hi", "itn": "yes"}) + "\n")
+    with pytest.raises(ConfigError, match=r"m\.jsonl:1: row row1: itn='yes' is not a mode flag"):
+        read_manifest(p)
+
+
+def test_eval_family_refuses_modes_and_languages_the_model_lacks(tmp_path):
+    p = tmp_path / "m.jsonl"
+    row = {"audio_filepath": "a.flac", "duration": 1.0, "text": "x", "lang": "hi", "itn": "true", "romanized": "false"}
+    p.write_text(json.dumps(row) + "\n")
+    assert read_manifest(p)[0]["mode"] == "itn" and read_manifest(p, family="flex")[0]["mode"] == "itn"
+    with pytest.raises(ConfigError, match="mode 'itn' is not a mode of the core model"):
+        read_manifest(p, family="core")
+    p.write_text(json.dumps({**row, "itn": "false", "lang": "hne"}) + "\n")
+    assert read_manifest(p, family="flex")[0]["lang"] == "hne"
+    with pytest.raises(ConfigError, match="language 'hne' is not a language of the core model"):
+        read_manifest(p, family="core")

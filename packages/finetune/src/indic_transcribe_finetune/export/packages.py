@@ -2,8 +2,10 @@
 
 safetensors package layout::
 
-    config.json                  model_type=indic_transcribe_canary_aed, transformers_native=false, family, vocab
-    nemo_config.yaml             the architecture authority copied from the base .nemo
+    config.json                  model_type=indic_transcribe_canary_aed, transformers_native=false, family, vocab;
+                                 ``itf_adapters`` = {dim, norm, dropout, locations} when the weights carry adapters
+    nemo_config.yaml             the architecture authority copied from the base .nemo (+ the same ``itf_adapters``
+                                 section an exported .nemo carries, when the weights carry adapters)
     model[-0000k-of-0000n].safetensors + model.safetensors.index.json   (shards <= 5 GB)
     tokenizer_spl_tokens.model, tokenizer_multilingual.model            (verbatim from the .nemo)
     generation_config.json  training_args.yaml  metrics.json  README.md  hashes.json
@@ -30,6 +32,12 @@ from .nemo_export import extract_member
 
 MODEL_TYPE = "indic_transcribe_canary_aed"
 ADAPTER_KEYS = ("adapter",)
+ADAPTER_SPEC_KEYS = ("dim", "norm", "dropout", "locations")     # models/itf_adapters.py: what inject() needs
+ADAPTER_SECTION = "itf_adapters"                                # same key as in an exported .nemo's model_config.yaml
+
+
+def has_adapter_tensors(keys) -> bool:
+    return any(".adapter_layer." in k for k in keys)
 
 
 class ExportError(ItfError):
@@ -61,8 +69,11 @@ def _base_record(info: ModelInfo, family: str, revision: str | None) -> dict:
 def export_safetensors(base_nemo: str | Path, out_dir: str | Path, state: dict, *, family: str,
                        revision: str | None = None, license_dir=None, allow_missing_licenses=False,
                        training_args: dict | None = None, metrics: dict | None = None, run: dict | None = None,
-                       max_shard_bytes: int = 5 * 1024**3, info: ModelInfo | None = None) -> dict:
-    """``state``: name -> RawTensor | torch tensor (the fine-tuned weights, e.g. nemo_state_dict(...))."""
+                       max_shard_bytes: int = 5 * 1024**3, info: ModelInfo | None = None,
+                       adapter_cfg: dict | None = None) -> dict:
+    """``state``: name -> RawTensor | torch tensor (the fine-tuned weights, e.g. nemo_state_dict(...)).
+    ``adapter_cfg``: the adapter spec of an adapter-trained state; written to config.json and nemo_config.yaml so the
+    package can be reloaded without the training run dir (``export.load.load_package``)."""
     out = Path(out_dir)
     info = info or inspect_nemo(base_nemo, family=family)
     if info.tokenizer_problems:
@@ -70,7 +81,9 @@ def export_safetensors(base_nemo: str | Path, out_dir: str | Path, state: dict, 
     out.mkdir(parents=True, exist_ok=True)
     closure = prov.copy_licenses(license_dir, out, allow_missing_licenses)
     index = sio.save_sharded(out, state, max_shard_bytes, metadata={"format": "pt", "family": family})
-    (out / "nemo_config.yaml").write_text(yaml.safe_dump(info.model_config, sort_keys=True, allow_unicode=True))
+    spec = {k: adapter_cfg[k] for k in ADAPTER_SPEC_KEYS} if adapter_cfg else None
+    nemo_cfg = {**info.model_config, **({ADAPTER_SECTION: spec} if spec else {})}
+    (out / "nemo_config.yaml").write_text(yaml.safe_dump(nemo_cfg, sort_keys=True, allow_unicode=True))
     for role, fname in contracts.ROLE_FILES.items():
         # tokenizer files are stored under the archive's own names; copy by contract name
         data = _tokenizer_bytes(base_nemo, info, role)
@@ -79,6 +92,8 @@ def export_safetensors(base_nemo: str | Path, out_dir: str | Path, state: dict, 
            "prompt_format": info.prompt_format, "tokenizer_hash": info.tokenizer_hash,
            "prompt_schema_hash": info.prompt_schema_hash, "base_nemo_sha256": info.sha256,
            "num_shards": len(set(index["weight_map"].values())), "total_size": index["metadata"]["total_size"]}
+    if spec:
+        cfg[ADAPTER_SECTION] = spec
     (out / "config.json").write_text(json.dumps(cfg, indent=2, sort_keys=True))
     (out / "generation_config.json").write_text(json.dumps(
         {"decoding": "greedy", "beam_size": 1, "max_new_tokens": 384, "source_lang_equals_target_lang": True}, indent=2))

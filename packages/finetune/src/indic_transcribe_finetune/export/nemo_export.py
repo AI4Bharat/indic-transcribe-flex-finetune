@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import tarfile
+import uuid
 from pathlib import Path
 
 from ..errors import ModelValidationError
@@ -17,11 +18,12 @@ from ..models.loader import _norm, _safe_members
 WEIGHTS = "model_weights.ckpt"
 
 
-def load_checkpoint_state(path: str | Path) -> dict:
+def load_checkpoint_state(path: str | Path, with_meta: bool = False):
     """``state_dict`` of a Lightning .ckpt / averaged state / bare state file, loaded with ``weights_only=True``.
 
     NeMo Lightning checkpoints also carry ``hyper_parameters`` holding OmegaConf containers; only those omegaconf
     classes (data containers, no callables) are allow-listed so the safe unpickler can skip past them.
+    ``with_meta``: return ``(state_dict, {"global_step": int, "epoch": int})`` (keys present in Lightning checkpoints).
     """
     import collections
     import typing
@@ -36,6 +38,8 @@ def load_checkpoint_state(path: str | Path) -> dict:
              dict, list, set, tuple, int, float, str, bool]
     with torch.serialization.safe_globals(allow):
         obj = torch.load(str(path), map_location="cpu", weights_only=True)
+    if with_meta:
+        return obj.get("state_dict", obj), {k: obj[k] for k in ("global_step", "epoch") if isinstance(obj.get(k), int)}
     return obj.get("state_dict", obj)
 
 
@@ -69,13 +73,16 @@ def repack_nemo(base_nemo: str | Path, out_nemo: str | Path, weights_bytes: byte
                 data = yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True).encode()
             payload.append((m.name, data))
     out_nemo.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_nemo.with_suffix(".nemo.tmp")
-    with tarfile.open(tmp, "w") as tf:
-        for name, data in payload:
-            ti = tarfile.TarInfo(name)
-            ti.size, ti.mtime, ti.mode, ti.uid, ti.gid, ti.uname, ti.gname = len(data), 0, 0o644, 0, 0, "", ""
-            tf.addfile(ti, io.BytesIO(data))
-    tmp.replace(out_nemo)
+    tmp = out_nemo.with_name(f"{out_nemo.name}.{uuid.uuid4().hex}.tmp")     # unique: never shared with another writer
+    try:
+        with tarfile.open(tmp, "w") as tf:
+            for name, data in payload:
+                ti = tarfile.TarInfo(name)
+                ti.size, ti.mtime, ti.mode, ti.uid, ti.gid, ti.uname, ti.gname = len(data), 0, 0o644, 0, 0, "", ""
+                tf.addfile(ti, io.BytesIO(data))
+        tmp.replace(out_nemo)
+    finally:
+        tmp.unlink(missing_ok=True)
     return out_nemo
 
 

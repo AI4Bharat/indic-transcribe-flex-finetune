@@ -1,12 +1,14 @@
 #!/bin/bash
-# Example: adapter fine-tune on one 8-GPU node. UNVERIFIED on a real cluster until the GPU smokes pass.
+# Example: adapter fine-tune on one 8-GPU node. UNVERIFIED: --cluster slurm and 8 ranks have not been run (Core ran on 2 and 3 GPUs with torchrun; Flex multi-GPU is unverified).
 # Generate and inspect the launcher instead of editing this file by hand:
 #   itf train --regime adapter_linear --preset quickstart_24gb --cluster slurm \
 #       --model /models/indic_transcribe_flex.nemo --launch \
 #       --set run.name=my-adapter --set run.output_dir=/runs \
 #       --set data.manifest_filepath=/data/train.jsonl \
-#       --set data.gate.attestation_path=/data/gate_attestation.json \
-#       --set base_model.sha256=<release sha256> --set base_model.revision=<40-hex commit>
+#       --set data.validation_manifest=/data/dev.jsonl \
+#       --set data.gate.attestation_path=/data/gate_attestation.json
+# (the pinned release sha256 and revision are the defaults of base_model; --cluster slurm sets trainer.num_nodes / devices from
+#  cluster.nodes / cluster.gpus_per_node; export credentials in the shell that runs sbatch, not in cluster.extra_env)
 # then:  sbatch /runs/my-adapter/train.sbatch
 #SBATCH --job-name=itf-adapter
 #SBATCH --nodes=1
@@ -20,4 +22,4 @@ export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 #   export WANDB_API_KEY=...   export HF_TOKEN=...
 srun python -m indic_transcribe_finetune.train.run \
   --config /runs/my-adapter/resolved_config.yaml --model /models/indic_transcribe_flex.nemo
-# Resume: submit the same script again. A changed world size or config hash is refused.
+# Resume: submit the same script again. A changed config hash is refused, and so is a changed world size once a checkpoint exists.
