@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "indic-transcribe-data"
 version = "0.1.0"
 description = "Data builder for Indic Transcribe fine-tuning: ingest, audio canonicalisation, text normalisation, QA, packing."
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 dependencies = [
@@ -28,7 +28,7 @@ dependencies = [
 
 [project.optional-dependencies]
 tokenizer = ["sentencepiece>=0.2"]
-hub = ["huggingface_hub>=0.24", "filelock"]   # tokenizer from the model (`tokenizer: core|flex`)
+hub = ["huggingface_hub>=0.24", "filelock"]   # tokenizer from the model (the recipe key `tokenizer`: a family name)
 test = ["pytest>=8"]
 
 [project.scripts]

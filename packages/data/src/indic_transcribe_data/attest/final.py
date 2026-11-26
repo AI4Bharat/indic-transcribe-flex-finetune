@@ -11,6 +11,11 @@ class FinalError(RuntimeError):
     """The front half's ``final/`` is not usable (status, hashes, model mismatch). CLI exit code 3."""
 
 
+class BackHalfRefused(FinalError):
+    """The back half cannot produce a usable dataset from this input (no eligible rows, a required split is empty, the
+    split settings contradict the registry). The message says what to change. CLI exit code 3, same as :class:`FinalError`."""
+
+
 def load_verified_final(run_dir, model: str | None = None) -> dict:
     """Returns ``{"final": FINAL.json, "model": core|flex, "final_json_sha256": ...}``.
 

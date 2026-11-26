@@ -24,6 +24,9 @@ from . import names
 from .common import SR, sha256_file
 
 
+PROMPT_FIELDS = ("source_lang", "target_lang", "taskname", "pnc", "itn", "romanized")   # per-row fields of the prompt
+
+
 def _cut_dict(row: dict) -> dict:
     mode = row["output_mode"]
     n = row["audio"]["num_samples"]
@@ -35,11 +38,16 @@ def _cut_dict(row: dict) -> dict:
     itn, rom = MODES[mode].nemo_flags
     rec = {"id": rid, "sources": [{"type": "shar", "channels": [0], "source": ""}], "sampling_rate": SR,
            "num_samples": n, "duration": dur, "channel_ids": [0]}
+    # cut-level custom fields are what NeMo's Canary prompt formatter reads (`cut.custom[...]`; it refuses a cut without
+    # source_lang / target_lang and falls back to <|noitn|> without itn). Same names and values as a NeMo-tar manifest row.
+    lg = row["language"]
+    prompt = {"source_lang": lg["source_lang"], "target_lang": lg["target_lang"], "lang": lang, "taskname": "asr",
+              "pnc": "yes", "itn": itn, "romanized": rom}
     return {"id": rid, "start": 0, "duration": dur, "channel": 0,
             "supervisions": [{"id": rid, "recording_id": rid, "start": 0, "duration": dur, "channel": 0, "text": text,
                               "language": lang, "custom": {"itn": itn, "romanized": rom, "mode": mode}}],
             "recording": rec,
-            "custom": {"segment_id": row["segment_id"], "split": row["grouping"]["split"], "mode": mode},
+            "custom": {"segment_id": row["segment_id"], "split": row["grouping"]["split"], "mode": mode, **prompt},
             "type": "MonoCut"}
 
 
@@ -89,5 +97,7 @@ def read_shar_family(fdir: Path, shards: list[dict], errors: list[str]):
             if c["id"] not in audio:
                 continue
             sup = c["supervisions"][0]
+            cc = c.get("custom") or {}
             yield c["id"], {"text": sup["text"], "duration": c["duration"], "lang": sup["language"],
-                            "segment_id": c["custom"]["segment_id"] if "custom" in c and c["custom"] else c.get("segment_id")}, audio[c["id"]]
+                            "segment_id": cc["segment_id"] if cc else c.get("segment_id"),
+                            "prompt": {k: cc.get(k) for k in PROMPT_FIELDS}}, audio[c["id"]]

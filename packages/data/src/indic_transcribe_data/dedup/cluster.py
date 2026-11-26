@@ -6,6 +6,7 @@ Edges (segment level, a row's ``segment_id`` is the node):
   interval       same canonical recording PCM with overlapping sample spans (source-time overlap)
   near_candidate log-mel fingerprint similarity >= 0.90 (duration ratio / overlap checks satisfied)
   near_verified  ... >= 0.95
+Near-duplicate recall on real speech is limited (re-encoded and shifted copies are mostly missed): see ``fingerprint``.
 Text-only matches are reported (``text_groups``) but never become cluster edges (COUNCIL: common
 phrases from different speakers are legitimate); the leakage gate escalates them only for long texts.
 """
@@ -31,7 +32,8 @@ class DedupConfig:
     minimum_overlap_sec: float = 2.0
     near_match_action: str = "review"        # review | annotate
     exact_cross_split_action: str = "fail"
-    min_fingerprint_hits: int = 8
+    min_fingerprint_hits: int = 8            # aligned frames (same time offset, 3 of 4 bytes equal) that make a pair a candidate
+    max_fingerprint_posting: int = 2000      # a fingerprint key held by more frames than this is not searched (silence, tones)
     text_min_chars: int = 20                 # generic short phrases are excluded from text groups
 
 
@@ -154,12 +156,13 @@ def run_dedup(rows: list[dict], audio_root, cfg: DedupConfig | None = None, *, f
     # --- near-duplicate audio
     near_pairs: dict[tuple[str, str], dict] = {}
     too_short = 0
+    index_stats: dict = {}
     if enable_near:
         # one fingerprint per distinct PCM hash (exact duplicates share it)
         rep_by_hash: dict[str, str] = {}
         for sid, r in segs.items():
             rep_by_hash.setdefault(r["audio"]["segment_pcm_sha256"], sid)
-        index = fpm.FingerprintIndex(min_hits=cfg.min_fingerprint_hits)
+        index = fpm.FingerprintIndex(min_hits=cfg.min_fingerprint_hits, max_posting=cfg.max_fingerprint_posting)
         fps: dict[str, object] = {}
         for h, sid in sorted(rep_by_hash.items()):
             fp = fingerprints[sid] if fingerprints and sid in fingerprints else \
@@ -172,7 +175,9 @@ def run_dedup(rows: list[dict], audio_root, cfg: DedupConfig | None = None, *, f
         hash_members: dict[str, list[str]] = defaultdict(list)
         for sid, r in segs.items():
             hash_members[r["audio"]["segment_pcm_sha256"]].append(sid)
-        for a, b in index.candidate_pairs():
+        candidates = index.candidate_pairs()
+        index_stats = dict(index.stats)
+        for a, b in candidates:
             ra, rb = segs[a], segs[b]
             if ra["audio"]["segment_pcm_sha256"] == rb["audio"]["segment_pcm_sha256"]:
                 continue
@@ -243,4 +248,16 @@ def run_dedup(rows: list[dict], audio_root, cfg: DedupConfig | None = None, *, f
                  "candidate_similarity": cfg.candidate_similarity, "verified_similarity": cfg.verified_similarity,
                  "duration_ratio": list(cfg.duration_ratio), "minimum_overlap_fraction": cfg.minimum_overlap_fraction,
                  "minimum_overlap_sec": cfg.minimum_overlap_sec}, "fingerprint": fpm.FP_PARAMS["version"]}
+    if index_stats:
+        stats["near_index"] = index_stats
+        warn = []
+        if index_stats["clips_not_searchable"]:
+            warn.append(f"{index_stats['clips_not_searchable']} clip(s) have fewer than {cfg.min_fingerprint_hits} searchable "
+                        "fingerprint frames (their keys are shared by too many frames, typical of silence or a steady "
+                        "tone): near-duplicate search did not cover them")
+        if index_stats["skipped_key_fraction"] > 0.2:
+            warn.append(f"{index_stats['skipped_key_fraction']:.0%} of all fingerprint keys were skipped as too common "
+                        f"(more than {cfg.max_fingerprint_posting} frames each): near-duplicate search is weakened; "
+                        "raise max_fingerprint_posting or check the audio for long silences")
+        stats["near_index_warnings"] = warn
     return DedupResult(out, clusters, cluster_of, edges, text_groups, stats)

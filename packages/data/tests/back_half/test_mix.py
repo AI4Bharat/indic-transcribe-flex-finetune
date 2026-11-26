@@ -97,11 +97,12 @@ def test_input_cfg_emission(processed, tmp_path):
     m = build_mix(processed["keep"], MixConfig(model="flex"))
     for fmt in ("shar", "nemo_tar"):
         cfg = emit_input_cfg(m, processed["pack"], fmt, root_prefix="packed")
-        assert cfg["input_cfg"] and abs(sum(e["weight"] for e in cfg["input_cfg"]) - 1) < 1e-6
-        assert all("type" in e for e in cfg["input_cfg"])
-        assert len({e["type"] for e in cfg["input_cfg"]}) == 1          # one input type per file
+        assert isinstance(cfg, list)                                    # NeMo iterates the file as the list of groups
+        assert cfg and abs(sum(e["weight"] for e in cfg) - 1) < 1e-6
+        assert all("type" in e for e in cfg)
+        assert len({e["type"] for e in cfg}) == 1                       # one input type per file
         assert yaml.safe_load(yaml.safe_dump(cfg)) == cfg
-    flat = emit_input_cfg(m, processed["pack"], "shar")["input_cfg"]
+    flat = emit_input_cfg(m, processed["pack"], "shar")
     assert all(not e["shar_path"].startswith("/") for e in flat)
 
 

@@ -44,6 +44,7 @@ class RunResult:
     stages: list[StageInfo] = field(default_factory=list)
     status: str = "OK"
     extra: dict = field(default_factory=dict)   # reduce-stage metrics by stage id (e.g. the back half's attestation summary)
+    hard_fails: dict = field(default_factory=dict)   # stage id -> {reason code: items} for hard-fail rejects (policy: continue)
 
 
 def _dep_versions() -> dict:
@@ -119,6 +120,10 @@ class StageStale(RuntimeError):
     pass
 
 
+class StageSelectionError(ValueError):
+    """``--from`` / ``--to`` (or ``processors_to_run``) name an unknown stage or are in the wrong order."""
+
+
 def run_pipeline(recipe: Recipe, run_dir: str | Path, *, from_stage: str | None = None, to_stage: str | None = None,
                  workers: int = 1, keep_work: bool = False, verify_sources: bool | None = None, log=None) -> RunResult:
     log = log or (lambda msg: print(msg, file=sys.stderr))
@@ -132,10 +137,10 @@ def run_pipeline(recipe: Recipe, run_dir: str | Path, *, from_stage: str | None 
         last = to_stage
     for s in (first, last):
         if s not in ids:
-            raise ValueError(f"unknown stage {s!r}; stages are {ids}")
+            raise StageSelectionError(f"unknown stage {s!r}; the stages of this recipe are, in order: {', '.join(ids)}")
     i_first, i_last = ids.index(first), ids.index(last)
     if i_first > i_last:
-        raise ValueError("--from is after --to")
+        raise StageSelectionError(f"--from {first} comes after --to {last}; the stages of this recipe are, in order: {', '.join(ids)}")
 
     from indic_transcribe_contracts.tokenizer_lock import verify_tokenizer_dir
     probs = verify_tokenizer_dir(recipe.models.tokenizer.path, recipe.models.tokenizer.model)
@@ -187,6 +192,12 @@ def run_pipeline(recipe: Recipe, run_dir: str | Path, *, from_stage: str | None 
                 if m.get("status", "OK") != "OK":
                     result.status = m["status"]
                 result.extra[spec.id] = m
+            else:
+                from indic_transcribe_contracts.reason_codes import REASON_CODES
+                hard = {k: v for k, v in (m.get("rejects_by_reason") or {}).items()
+                        if REASON_CODES.get(k, {}).get("severity") == "hard_fail"}
+                if hard:
+                    result.hard_fails[spec.id] = hard
             continue
         if must_reuse:
             raise StageStale(f"stage {spec.id!r} is not up to date for the current recipe/inputs; run from an earlier stage")
@@ -253,8 +264,14 @@ def run_pipeline(recipe: Recipe, run_dir: str | Path, *, from_stage: str | None 
             if hf and recipe.run.hard_fail_policy == "abort":
                 atomic_write_text(d / "metrics.json", canonical_json(metrics))
                 lines = "; ".join(f"{r.reason_code}[{r.item_id}] {r.detail}"[:160] for r in hf[:5])
-                raise HardFailError(f"stage {spec.id!r}: {len(hf)} hard-fail item(s) (details in {d.name}/rejects.parquet): {lines}")
+                per: dict[str, int] = {}
+                for r in hf:
+                    per[r.reason_code] = per.get(r.reason_code, 0) + 1
+                summary = ", ".join(f"{k} x{v}" for k, v in sorted(per.items(), key=lambda kv: (-kv[1], kv[0])))
+                raise HardFailError(f"stage {spec.id!r}: {len(hf)} hard-fail item(s) by reason: {summary} "
+                                    f"(details in {d.name}/rejects.parquet). First items: {lines}")
             if hf:
+                result.hard_fails[spec.id] = {k: sum(1 for r in hf if r.reason_code == k) for k in sorted({r.reason_code for r in hf})}
                 hard_failed.append(spec.id)
                 result.status = "HAS_HARD_FAILS"
             outputs_list = sorted(p.name for p in d.iterdir() if p.is_file() and p.name.startswith(("part-", "rejects")))

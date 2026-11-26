@@ -95,7 +95,7 @@ def scan_tree(root, *, extra_literals: tuple[str, ...] | None = None, skip_files
         for fn in sorted(filenames):
             p = Path(dirpath) / fn
             rel = str(p.relative_to(root))
-            if p.suffix in _SKIP_SUFFIX or rel in skip_files:
+            if p.suffix in _SKIP_SUFFIX or rel in skip_files or fn == ".git":   # `.git` FILE: worktree / submodule pointer
                 continue
             try:
                 if p.stat().st_size > 2_000_000:

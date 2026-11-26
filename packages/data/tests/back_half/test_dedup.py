@@ -89,3 +89,17 @@ def test_union_find_components_deterministic():
     for a, b in [("c", "b"), ("b", "a"), ("x", "y")]:
         uf.union(a, b)
     assert uf.components() == {"a": ["a", "b", "c"], "x": ["x", "y"]}
+
+
+def test_no_docstring_claims_near_dedup_catches_re_encoded_or_shifted_copies():
+    """Review F8: on real speech the confirmer found 255 of 950 planted copies and none of the shifted, low-bitrate,
+    opus or noisy ones, so nothing in the package may say that near-duplicate search is robust to re-encoding."""
+    import re
+    from pathlib import Path
+    import indic_transcribe_data
+    claim = re.compile(r"(invariant|robust|resistant|immune)[^.]{0,60}(re-?encod|transcod|codec|shift)", re.I | re.S)
+    hits = [f"{p.name}: {m.group(0)!r}" for p in Path(indic_transcribe_data.__file__).parent.rglob("*.py")
+            for m in claim.finditer(p.read_text(encoding="utf-8"))]
+    assert hits == []
+    from indic_transcribe_data.dedup import fingerprint
+    assert "255 of 950 found" in fingerprint.__doc__ and "not protection against re-encoded or shifted copies" in fingerprint.__doc__

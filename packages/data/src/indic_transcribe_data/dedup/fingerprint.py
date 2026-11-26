@@ -1,9 +1,15 @@
 """Deterministic log-mel sub-fingerprints (Philips-style) for near-duplicate audio retrieval.
 
 No external fingerprinting dependency (D-22): 16 kHz mono int16 PCM -> 33-band log-mel energies ->
-one 32-bit sub-fingerprint per frame (sign of the time/band second difference). The bit pattern is
-invariant to gain, DC offset and mild re-encoding noise. Pure numpy; bit-for-bit deterministic on a
-given numpy build (float64 throughout; comparisons use only sign bits).
+one 32-bit sub-fingerprint per frame (sign of the time/band second difference). The bit pattern does not change with
+gain or DC offset. Pure numpy; bit-for-bit deterministic on a given numpy build (float64 throughout; comparisons use only
+sign bits).
+
+What near-duplicate search finds (measured, real speech: 950 planted copies of clips from an 18k-clip Kannada set,
+search plus confirmation at similarity 0.90): 255 of 950 found. Found: gain changes (+-6 dB, and 40 of 50 at -20 dB),
+mp3 at 64 kbps (46 of 50), 44.1 kHz resampling (50 of 50). Not found: copies padded or trimmed by 100-300 ms (0 of 150),
+mp3 at 32 kbps (0 of 100), opus at 12/24 kbps (0 of 150), added white noise at 30/20 dB (0 of 100), 8 kHz resampling
+(2 of 50). It is not protection against re-encoded or shifted copies; grouping by recording or speaker is.
 """
 from __future__ import annotations
 
@@ -124,30 +130,112 @@ def match_fingerprints(a: np.ndarray, b: np.ndarray, *, max_shift: int | None = 
 
 
 class FingerprintIndex:
-    """Inverted index over 16-bit half sub-fingerprints for candidate retrieval.
+    """Candidate retrieval for near-duplicate search: pairs of clips with at least ``min_hits`` frames that line up at ONE
+    time offset and agree in at least three of the four bytes of the 32-bit sub-fingerprint.
 
-    ``candidates(i)`` yields ids sharing at least ``min_hits`` half-fingerprints with ``i`` (vote count is
-    cheap but noisy; every candidate is confirmed with :func:`match_fingerprints`)."""
+    Why aligned votes. A true near duplicate (bit similarity >= 0.90 over the overlap) agrees on three of four bytes in
+    about 22 % of its aligned frames when bit errors are independent, so even a 2 s overlap (125 frames) gives about 27
+    aligned hits. Two unrelated clips share such a 24-bit key only by chance (about 1e-4 expected hits per offset for 10 s
+    clips), so chance pairs never reach ``min_hits``. The first index counted shared 16-bit half-fingerprints regardless of
+    position: two unrelated 10 s clips share about 11 of those by chance, above its threshold of 8, so about 85 % of all
+    pairs became candidates and the search was quadratic.
+
+    Cost. One sort per byte-triple table (four tables), then one vote per colliding frame pair. For unrelated audio that is
+    about 0.04 * N^2 votes for N ten-second clips (the 16-bit index enumerated about 5.5 * N^2 Python dict updates).
+    Keys held by more than ``max_posting`` frames (digital silence, steady tones) are skipped, and that is reported:
+    ``stats`` has the number of skipped keys, the fraction of frame keys they held and the clips left with fewer than
+    ``min_hits`` usable frames, which near-duplicate search cannot see.
+
+    Every candidate is still confirmed with :func:`match_fingerprints`; the index only decides which pairs are looked at."""
+
+    _BLOCK_VOTES = 6_000_000      # frame pairs expanded per block of clips: bounds memory, not the result
 
     def __init__(self, min_hits: int = 8, max_posting: int = 2000):
         self.min_hits, self.max_posting = min_hits, max_posting
-        self.postings: dict[int, list[str]] = defaultdict(list)
         self.fps: dict[str, np.ndarray] = {}
+        self.stats: dict = {}
 
     def add(self, key: str, fp: np.ndarray) -> None:
-        self.fps[key] = fp
-        for half in (0, 1):
-            ks = ((fp >> (16 * half)) & 0xFFFF).astype(np.int64)
-            for k in np.unique(ks).tolist():
-                self.postings[(half << 16) | k].append(key)
+        self.fps[key] = np.asarray(fp, dtype=np.uint32)
 
     def candidate_pairs(self) -> list[tuple[str, str]]:
-        counts: dict[tuple[str, str], int] = defaultdict(int)
-        for ids in self.postings.values():
-            if len(ids) < 2 or len(ids) > self.max_posting:   # skip degenerate (silence) postings
+        ids = sorted(k for k, fp in self.fps.items() if len(fp))
+        self.stats = {"index": "aligned-3of4-bytes", "indexed_clips": len(ids), "indexed_frames": 0, "votes": 0,
+                      "skipped_keys": 0, "skipped_key_fraction": 0.0, "clips_not_searchable": 0, "candidate_pairs": 0}
+        if len(ids) < 2:
+            return []
+        n = len(ids)
+        lens = np.array([len(self.fps[k]) for k in ids], dtype=np.int64)
+        first = np.cumsum(lens) - lens                 # first frame of every clip in the concatenation
+        F = np.concatenate([self.fps[k] for k in ids])
+        nf = len(F)
+        clip = np.repeat(np.arange(n, dtype=np.int64), lens)
+        pos = np.arange(nf, dtype=np.int64) - np.repeat(first, lens)
+        bias = int(lens.max())
+        span = 2 * bias + 1                            # offsets lie in (-max_len, max_len)
+        if n * n * span >= 2 ** 62 or nf >= 2 ** 31:
+            raise ValueError(f"too many clips for one in-memory index ({n} clips, {nf} frames)")
+
+        # per table t (the sub-fingerprint without byte t): frames sorted by key, and for every frame the slice of that
+        # order which holds its key (start, size). size 0 marks a key that is alone or held by too many frames.
+        order, start, size = [], [], []
+        skipped_keys = skipped_frames = 0
+        too_common = np.ones(nf, dtype=bool)           # frames whose key was skipped in all four tables
+        for t in range(4):
+            low = np.uint32((1 << (8 * t)) - 1)
+            key = (F & low) | ((F >> np.uint32(8)) & ~low)
+            o = np.argsort(key, kind="stable").astype(np.int32)
+            ks = key[o]
+            st = np.concatenate([[0], np.flatnonzero(ks[1:] != ks[:-1]) + 1])
+            sz = np.diff(np.concatenate([st, [nf]]))
+            big = sz > self.max_posting
+            skipped_keys += int(big.sum())
+            skipped_frames += int(sz[big].sum())
+            sz_ok = np.where(big | (sz < 2), 0, sz)
+            f_start = np.empty(nf, dtype=np.int32)
+            f_size = np.empty(nf, dtype=np.int32)
+            f_start[o] = np.repeat(st, sz)
+            f_size[o] = np.repeat(sz_ok, sz)
+            f_big = np.empty(nf, dtype=bool)
+            f_big[o] = np.repeat(big, sz)
+            too_common &= f_big
+            order.append(o), start.append(f_start), size.append(f_size)
+            del key, ks
+        cost = size[0].astype(np.int64) + size[1] + size[2] + size[3]
+        per_clip_ok = np.bincount(clip[~too_common], minlength=n)       # frames with at least one key that is searched
+
+        clip_cost = np.add.reduceat(cost, first)
+        pairs: list[np.ndarray] = []
+        votes = 0
+        c0 = 0
+        while c0 < n:                                   # blocks of whole clips with a bounded number of votes
+            c1, acc = c0, 0
+            while c1 < n and (c1 == c0 or acc + clip_cost[c1] <= self._BLOCK_VOTES):
+                acc += int(clip_cost[c1])
+                c1 += 1
+            f0, f1 = int(first[c0]), int(first[c1 - 1] + lens[c1 - 1])
+            packed = []
+            for t in range(4):
+                sz = size[t][f0:f1].astype(np.int64)
+                tot = int(sz.sum())
+                if not tot:
+                    continue
+                a = np.repeat(np.arange(f0, f1, dtype=np.int64), sz)
+                within = np.arange(tot, dtype=np.int64) - np.repeat(np.cumsum(sz) - sz, sz)
+                b = order[t][np.repeat(start[t][f0:f1].astype(np.int64), sz) + within].astype(np.int64)
+                keep = clip[b] > clip[a]                # every cross-clip frame pair once, from its lower clip
+                if t:                                   # equal in all four bytes: counted in table 0 only
+                    keep &= F[a] != F[b]
+                a, b = a[keep], b[keep]
+                packed.append((clip[a] * n + clip[b]) * span + (pos[a] - pos[b] + bias))
+            c0 = c1
+            if not packed:
                 continue
-            for x in range(len(ids)):
-                for y in range(x + 1, len(ids)):
-                    a, b = ids[x], ids[y]
-                    counts[(a, b) if a < b else (b, a)] += 1
-        return sorted(p for p, c in counts.items() if c >= self.min_hits)
+            v, cnt = np.unique(np.concatenate(packed), return_counts=True)
+            votes += int(cnt.sum())
+            pairs.append(np.unique(v[cnt >= self.min_hits] // span))     # enough votes at one offset
+        out = np.unique(np.concatenate(pairs)) if pairs else np.zeros(0, dtype=np.int64)
+        self.stats.update(indexed_frames=nf, votes=votes, skipped_keys=skipped_keys,
+                          skipped_key_fraction=round(skipped_frames / (4 * nf), 6),
+                          clips_not_searchable=int((per_clip_ok < self.min_hits).sum()), candidate_pairs=int(len(out)))
+        return [(ids[int(p) // n], ids[int(p) % n]) for p in out.tolist()]

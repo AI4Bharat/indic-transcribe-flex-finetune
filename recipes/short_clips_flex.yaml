@@ -1,4 +1,4 @@
-# Flex (native + user-supplied itn / romanized targets). ITN and romanized text is validated, never generated (D-11).
+# Flex (native + user-supplied itn / romanized targets). ITN and romanized text is validated, never generated.
 # The three sources below list THE SAME audio files with a different target per mode; FlexValidate pairs them by audio
 # content and cross-checks word/letter ratios, content overlap and numbers (flex_* reason codes: warn/review only).
 schema_version: itdb.pipeline/v1

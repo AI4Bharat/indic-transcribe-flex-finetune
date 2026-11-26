@@ -15,7 +15,7 @@ EXIT_OK, EXIT_ERROR, EXIT_HARD_FAIL = 0, 1, 3
 def _cmd_run(a) -> int:
     from .config import RecipeError, load_recipe
     from .runner import HardFailError, run_pipeline
-    from .runner.runner import StageStale
+    from .runner.runner import StageSelectionError, StageStale
     try:
         recipe = load_recipe(a.recipe)
         run_dir = Path(a.run_dir) if a.run_dir else Path(recipe.run.work_dir or f"work/{recipe.run.name}")
@@ -27,10 +27,22 @@ def _cmd_run(a) -> int:
     except HardFailError as e:
         print(f"HARD FAIL: {e}", file=sys.stderr)
         return EXIT_HARD_FAIL
-    except StageStale as e:
+    except (StageStale, StageSelectionError) as e:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_ERROR
     print(f"run {run_dir} status={res.status} stages={[s.id for s in res.stages]}")
+    for stage, per in res.hard_fails.items():
+        print(f"[{stage}] hard-fail items by reason: " + ", ".join(f"{k} x{v}" for k, v in sorted(per.items(), key=lambda kv: (-kv[1], kv[0])))
+              + f" (details: rejects.parquet of stage {stage})", file=sys.stderr)
+    for stage, m in res.extra.items():      # what the back half decided and why (also in <stage dir>/metrics.json)
+        if not isinstance(m, dict) or "attestation" not in m:
+            continue
+        print(f"[{stage}] attestation={m['attestation']} rows per split: {m.get('rows_per_split')}", file=sys.stderr)
+        for key, label in (("false", "invariant false"), ("unverified", "not evidenced")):
+            if m.get(key):
+                print(f"[{stage}] {label}: {', '.join(m[key])} (details: attestation_evidence.json)", file=sys.stderr)
+        for note in list(m.get("split_notes") or []) + list(m.get("dedup_warnings") or []):
+            print(f"[{stage}] note: {note}", file=sys.stderr)
     return {"OK": EXIT_OK, "FAIL": EXIT_ERROR, "UNVERIFIED": 2}.get(res.status, EXIT_HARD_FAIL)
 
 

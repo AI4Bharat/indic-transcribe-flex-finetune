@@ -66,7 +66,7 @@ def test_nemo_tar_manifests_use_integer_shard_ids_and_brace_pattern(tmp_path, to
         assert rows and all(r["shard_id"] == k and isinstance(r["shard_id"], int) for r in rows)
         assert (m.parent.parent / f"audio_{k}.tar").exists()
     cfg = yaml.safe_load((run / "backhalf" / "input_cfg.nemo_tar.yaml").read_text())
-    e = cfg["input_cfg"][0]
+    e = cfg[0]                    # a bare list: NeMo iterates the file as the list of dataset groups
     assert e["type"] == "nemo_tarred" and "_OP_0.." in e["manifest_filepath"] and e["tarred_audio_filepaths"].endswith("_CL_.tar")
     idx = json.loads((run / "backhalf" / "packed" / "pack_index.json").read_text())
     fam = next(iter(idx["families"].values()))

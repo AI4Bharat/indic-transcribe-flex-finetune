@@ -55,7 +55,7 @@ def _errs_with(errors, *needles):
 
 
 def evaluate_invariants(rows, *, model, pack_index=None, readback=None, leakage=None, sidecars=None,
-                        tokenizer_dir=None, nemo_rows=None) -> dict:
+                        tokenizer_dir=None, nemo_rows=None, required_splits=("train", "dev")) -> dict:
     """invariant name -> {value: True|False|None, detail}. None = not evidenced."""
     train = [r for r in rows if r["quality"]["decision"] in ("pass", "warn")]
     ev: dict = {}
@@ -146,7 +146,11 @@ def evaluate_invariants(rows, *, model, pack_index=None, readback=None, leakage=
     incomplete = [r["example_id"] for r in train
                   if r["grouping"].get("split") not in ("train", "dev", "test")
                   or not r["grouping"].get("split_group_id") or not r["grouping"].get("duplicate_cluster_id")]
-    ev["split_metadata_complete"] = _ev(not incomplete, f"{len(incomplete)} rows without split/group/cluster")
+    per_split = Counter(r["grouping"].get("split") for r in train)
+    empty = [s for s in required_splits if not per_split.get(s)]   # a dataset without train or dev rows cannot be trained on
+    ev["split_metadata_complete"] = _ev(not incomplete and not empty, f"{len(incomplete)} rows without split/group/cluster; "
+                                        + (f"required split(s) without rows: {empty}; " if empty else "")
+                                        + "rows per split: " + ", ".join(f"{s} {per_split.get(s, 0)}" for s in ("train", "dev", "test")))
     ev["attestation_fresh"] = _ev(True, "hashes computed from the dataset on disk at creation time")
     missing = set(INVARIANTS) - set(ev)
     assert not missing, missing
@@ -198,6 +202,40 @@ def artifact_closure(pack_dir) -> str:
     return sha256_text("\n".join(lines))
 
 
+def listed_files(pack_dir, idx=None) -> set[str]:
+    """Relative paths of every file the pack index names: the two index files, flat manifests and the audio files their
+    rows point at, NeMo-tar tars and manifests, SHAR cuts and recordings."""
+    pack_dir = Path(pack_dir)
+    idx = idx or json.loads((pack_dir / "pack_index.json").read_text(encoding="utf-8"))
+    out = {"pack_index.json", "examples.jsonl"}
+    for v in idx.get("flat", {}).values():
+        out.add(v["manifest"])
+        if (pack_dir / v["manifest"]).is_file():
+            out |= {f"flat/{r['audio_filepath']}" for r in read_jsonl(pack_dir / v["manifest"])}
+    for fam in idx.get("families", {}).values():
+        if "nemo_tar" in fam:
+            d = fam["nemo_tar"]["dir"]
+            shards = fam["nemo_tar"].get("shards")
+            if shards is None and (pack_dir / d / "shards.json").is_file():      # index written before it repeated the shard table
+                shards = json.loads((pack_dir / d / "shards.json").read_text(encoding="utf-8"))["shards"]
+            out |= {f"{d}/{fam['nemo_tar']['manifest']}", f"{d}/{fam['nemo_tar']['shards_json']}"}
+            for sh in shards or []:
+                out |= {f"{d}/{sh['file']}", f"{d}/{sh['manifest']}"}
+        if "shar" in fam:
+            d = fam["shar"]["dir"]
+            for sh in fam["shar"]["shards"]:
+                out |= {f"{d}/{sh['cuts']}", f"{d}/{sh['recording']}"}
+    return out
+
+
+def unlisted_files(pack_dir, idx=None) -> list[str]:
+    """Files under the pack directory that the pack index does not name (for example shards left by an earlier build).
+    Anyone who globs the directory would train on them, so a pack that holds any is not the attested dataset."""
+    pack_dir = Path(pack_dir)
+    listed = listed_files(pack_dir, idx)
+    return sorted(q for q in (p.relative_to(pack_dir).as_posix() for p in pack_dir.rglob("*") if p.is_file()) if q not in listed)
+
+
 MIN_STRATUM_ROWS = 20   # below this a budget exceedance is insufficient evidence (recorded, not a FAIL)
 
 
@@ -228,7 +266,8 @@ def audio_content_root(pack_dir) -> str:
 def build_attestation(rows, pack_dir, *, model="flex", readback=None, leakage=None, sidecars=None,
                       tokenizer_dir=None, budgets=None, qa_config_hash=None, qa_code_commit=None,
                       created_at=None, feature_model_hashes=None, final_json=None, final_json_sha256=None,
-                      export_profile="internal", export_check=None, nemo_status=None, formats=()) -> tuple[dict, dict]:
+                      export_profile="internal", export_check=None, nemo_status=None, formats=(),
+                      required_splits=("train", "dev")) -> tuple[dict, dict]:
     pack_dir = Path(pack_dir)
     idx = json.loads((pack_dir / "pack_index.json").read_text(encoding="utf-8"))
     sc_docs = [s["sidecar"] for s in (sidecars or []) if s.get("sidecar")]
@@ -238,7 +277,7 @@ def build_attestation(rows, pack_dir, *, model="flex", readback=None, leakage=No
     for v in idx.get("flat", {}).values():
         nemo_rows += read_jsonl(pack_dir / v["manifest"])
     ev = evaluate_invariants(rows, model=model, pack_index=idx, readback=readback, leakage=leakage, sidecars=sidecars,
-                             tokenizer_dir=tokenizer_dir, nemo_rows=nemo_rows or None)
+                             tokenizer_dir=tokenizer_dir, nemo_rows=nemo_rows or None, required_splits=required_splits)
     if "nemo_tar" in formats:   # packed NeMo tars count as verified only after NeMo's own reader has read them
         c = ev["shard_counts_match"]
         if nemo_status != "passed":
@@ -246,6 +285,10 @@ def build_attestation(rows, pack_dir, *, model="flex", readback=None, leakage=No
                                            f"{c['detail']}; NeMo dataloader read-back: {nemo_status or 'not run'}")
         else:
             c["detail"] += "; NeMo dataloader read-back passed"
+    extra = unlisted_files(pack_dir, idx)
+    if extra:      # never attest a directory that holds more than the dataset
+        ev["shard_counts_match"] = _ev(False, f"{ev['shard_counts_match']['detail']}; {len(extra)} file(s) in the pack "
+                                       f"directory are not named by the pack index: {extra[:5]}")
     inv = {k: (v["value"] is True) for k, v in ev.items()}
     fb, thin_budgets = front_budget_entries(final_json)
     wb = {**warning_budgets(rows, budgets), **fb}
@@ -286,6 +329,13 @@ def build_attestation(rows, pack_dir, *, model="flex", readback=None, leakage=No
     return att, evidence
 
 
+def attested_input_cfgs(pack_dir) -> list[str]:
+    """Names of the ``input_cfg`` files beside ``pack_dir`` that the pack index records (and :func:`verify_attestation` checks)."""
+    pack_dir = Path(pack_dir)
+    idx = json.loads((pack_dir / "pack_index.json").read_text(encoding="utf-8"))
+    return [i["file"] for _, i in sorted((idx.get("input_cfg") or {}).items()) if (pack_dir.parent / i["file"]).is_file()]
+
+
 def write_attestation(out_dir, att, evidence) -> str:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -318,6 +368,16 @@ def verify_attestation(att: dict, pack_dir) -> list[str]:
             errs.append("attestation_stale: a packed artifact (tar/SHAR/FLAC/manifest) changed or was added/removed")
         if att["audio_content_root"] != audio_content_root(pack_dir):
             errs.append("attestation_stale: audio_content_root differs")
+        extra = unlisted_files(pack_dir, idx)
+        if extra:
+            errs.append(f"unlisted_files: {len(extra)} file(s) under the pack directory are not named by pack_index.json "
+                        f"(left by an earlier build, or added by hand): {extra[:5]}")
+        # the input_cfg files live beside the pack; the index (bound above through pack_index_sha256) records their hashes.
+        # An absent file is not an error (a pack may be copied without them); a different one is
+        for fmt, info in sorted((idx.get("input_cfg") or {}).items()):
+            p = pack_dir.parent / info["file"]
+            if p.is_file() and sha256_file(p) != info["sha256"]:
+                errs.append(f"attestation_stale: {info['file']} changed (its paths or sampling weights are not the attested ones)")
     except FileNotFoundError as exc:
         errs.append(f"attestation_stale: {exc.filename} missing")
     return errs

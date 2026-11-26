@@ -24,13 +24,14 @@ class ReadbackReport:
     errors: list[str] = field(default_factory=list)
     counts: dict = field(default_factory=dict)
     decoded_samples: int = 0
+    nemo: dict = field(default_factory=dict)     # readback_nemo only: NeMo version, families read, input_cfg files loaded
 
     @property
     def ok(self) -> bool:
         return not self.errors
 
     def to_json(self) -> dict:
-        return {"schema": "itdb.readback/v1", "ok": self.ok, "counts": self.counts,
+        return {"schema": "itdb.readback/v1", "ok": self.ok, "counts": self.counts, **({"nemo": self.nemo} if self.nemo else {}),
                 "decoded_samples": self.decoded_samples, "errors": self.errors[:200], "n_errors": len(self.errors)}
 
 
@@ -71,6 +72,20 @@ def _decode(data: bytes, what: str, errors: list[str]):
     return x
 
 
+def _row_prompt(nr: dict) -> dict:
+    from .shar import PROMPT_FIELDS
+    return {k: nr.get(k) for k in PROMPT_FIELDS}
+
+
+def _prompt_for(oracle_row: dict) -> dict:
+    """The prompt fields a packed example must carry, from the oracle's language and mode."""
+    from indic_transcribe_contracts.modes import MODES
+    itn, rom = MODES[oracle_row["mode"]].nemo_flags
+    lang = oracle_row["lang"]
+    return {"source_lang": oracle_row.get("source_lang", lang), "target_lang": lang, "taskname": "asr", "pnc": "yes",
+            "itn": itn, "romanized": rom}
+
+
 def readback(out_dir, *, formats=None) -> ReadbackReport:
     out = Path(out_dir)
     rep = ReadbackReport()
@@ -82,15 +97,18 @@ def readback(out_dir, *, formats=None) -> ReadbackReport:
     oracle = {o["example_id"]: o for o in read_jsonl(oracle_path)}
     seen: dict[str, dict[str, dict]] = defaultdict(dict)       # format -> example_id -> observed
 
-    def record(fmt, ex_id, text, x, nr_duration, lang, segment_id):
+    def record(fmt, ex_id, text, x, nr_duration, lang, segment_id, prompt):
         if ex_id in seen[fmt]:
             rep.errors.append(f"{fmt}: duplicate example {ex_id}")
         n = int(len(x))
         rep.decoded_samples += n
         if abs(nr_duration - n / SR) > 1.0 / SR:
             rep.errors.append(f"{fmt}:{ex_id}: duration {nr_duration} != samples/{SR}")
+        want = oracle.get(ex_id)
+        if want and prompt != _prompt_for(want):      # a wrong flag trains the wrong output mode without any error
+            rep.errors.append(f"{fmt}:{ex_id}: prompt fields {prompt} differ from the row's language/mode")
         seen[fmt][ex_id] = {"text": text, "num_samples": n, "pcm_sha256": pcm_sha256(x), "lang": lang,
-                            "segment_id": segment_id}
+                            "segment_id": segment_id, "prompt": prompt}
 
     # ------------------------------------------------------------------ flat
     if "flat" in formats:
@@ -120,7 +138,7 @@ def readback(out_dir, *, formats=None) -> ReadbackReport:
                 referenced.add(nr["audio_filepath"])
                 x = _decode(p.read_bytes(), f"flat:{nr['id']}", rep.errors)
                 if x is not None:
-                    record("flat", nr["id"], nr["text"], x, nr["duration"], nr["lang"], nr["segment_id"])
+                    record("flat", nr["id"], nr["text"], x, nr["duration"], nr["lang"], nr["segment_id"], _row_prompt(nr))
         on_disk = {str(p.relative_to(out / "flat")) for p in (out / "flat" / "audio").rglob("*") if p.is_file()} \
             if (out / "flat" / "audio").exists() else set()
         if on_disk - referenced:
@@ -163,7 +181,7 @@ def readback(out_dir, *, formats=None) -> ReadbackReport:
                     if e:
                         rep.errors.append(f"nemo_tar:{r['id']}: {e[0]}")
                     if x is not None:
-                        record("nemo_tar", r["id"], r["text"], x, r["duration"], r["lang"], r["segment_id"])
+                        record("nemo_tar", r["id"], r["text"], x, r["duration"], r["lang"], r["segment_id"], _row_prompt(r))
                 if got != set(by_name):
                     rep.errors.append(f"{key}/{sh['shard_id']}: manifest/member mismatch "
                                       f"({len(set(by_name) - got)} missing, {len(got - set(by_name))} extra)")
@@ -184,7 +202,7 @@ def readback(out_dir, *, formats=None) -> ReadbackReport:
                 n += 1
                 x = _decode(data, f"shar:{cid}", rep.errors)
                 if x is not None:
-                    record("shar", cid, meta["text"], x, meta["duration"], meta["lang"], meta["segment_id"])
+                    record("shar", cid, meta["text"], x, meta["duration"], meta["lang"], meta["segment_id"], meta["prompt"])
             if fam["shar"]["n_members"] != fam["examples"]:
                 rep.errors.append(f"{key}: SHAR n_members != family examples [shard_count_mismatch]")
         rep.counts["shar"] = n
@@ -241,7 +259,9 @@ def readback_lhotse(out_dir, max_cuts: int | None = None) -> ReadbackReport:
 
 
 def readback_nemo(out_dir, nemo_python: str | None = None, input_cfg=None, timeout: int = 3600):
-    """Read every packed NeMo-tar family through NeMo's own tarred reader (subprocess in a NeMo environment).
+    """Read every packed NeMo-tar family through NeMo's own tarred reader (subprocess in a NeMo environment), every SHAR
+    family through NeMo's ``lhotse_shar`` reader, and hand every file in ``input_cfg`` (a path or a list of paths) to NeMo
+    as ``input_cfg: <path>``, the way a training config does.
 
     ``nemo_python``: interpreter of a NeMo 3.x env (default: ``$ITDB_NEMO_PYTHON``, else this interpreter when NeMo is importable). Returns ``(ReadbackReport, status)`` with
     status ``passed`` | ``failed`` | ``unavailable`` (no interpreter / NeMo not importable): callers must treat ``unavailable``
@@ -259,10 +279,12 @@ def readback_nemo(out_dir, nemo_python: str | None = None, input_cfg=None, timeo
     if not py or not Path(py).exists():
         return rep, "unavailable"
     script = Path(__file__).with_name("nemo_check.py")
-    with tempfile.TemporaryDirectory(dir=str(Path(out_dir))) as td:
+    # beside the pack, never inside it: every file under the pack directory belongs to the attested closure
+    with tempfile.TemporaryDirectory(dir=str(Path(out_dir).resolve().parent), prefix=".nemo-readback-") as td:
         res = Path(td) / "result.json"
         env = {**os.environ, "PYTHONNOUSERSITE": "1"}
-        args = [py, str(script), str(out_dir), str(res)] + ([str(input_cfg)] if input_cfg else [])
+        cfgs = [input_cfg] if isinstance(input_cfg, (str, Path)) else list(input_cfg or [])
+        args = [py, str(script), str(out_dir), str(res)] + [str(c) for c in cfgs]
         try:
             p = subprocess.run(args, env=env, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -275,5 +297,8 @@ def readback_nemo(out_dir, nemo_python: str | None = None, input_cfg=None, timeo
             return rep, "failed"
         doc = json.loads(res.read_text())
     rep.counts["nemo_loader"] = doc["examples_read"]
+    if doc.get("shar_examples_read"):
+        rep.counts["nemo_shar_loader"] = doc["shar_examples_read"]
+    rep.nemo = {k: doc.get(k) for k in ("nemo_version", "families", "input_cfg")}
     rep.errors += [f"nemo-loader: {e}" for e in doc["errors"]]
     return rep, ("passed" if doc["ok"] else "failed")

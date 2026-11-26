@@ -40,6 +40,16 @@ def test_scan_ignores_binary_and_skip_dirs(tmp_path):
     assert scan_tree(tmp_path, extra_literals=()) == []
 
 
+def test_scan_ignores_git_worktree_pointer_file(tmp_path):
+    """In a `git worktree` (or submodule) checkout `.git` is a file holding the absolute path of the real git dir."""
+    (tmp_path / ".git").write_text("gitdir: " + _p("/ho", "me/", "zed", "/repo/.git/worktrees/x") + "\n")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / ".git").write_text("gitdir: " + _p("/ho", "me/", "zed", "/repo/.git/modules/sub") + "\n")
+    assert scan_tree(tmp_path, extra_literals=()) == []
+    (tmp_path / "notes.txt").write_text(_p("/ho", "me/", "zed", "/x") + "\n")
+    assert [f.file for f in scan_tree(tmp_path, extra_literals=())] == ["notes.txt"]
+
+
 def test_local_identity_is_flagged(tmp_path):
     (tmp_path / "n.txt").write_text("author: zz-secret-name-zz\n")
     assert any(f.kind == "local_identity" for f in scan_tree(tmp_path, extra_literals=("zz-secret-name-zz",)))

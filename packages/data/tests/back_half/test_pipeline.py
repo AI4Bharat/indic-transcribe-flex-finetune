@@ -19,8 +19,9 @@ from indic_transcribe_data.split import SplitConfig
 def _hashes(out: Path):
     h = {}
     for p in sorted(out.rglob("*")):
-        # the report's audio links are relative to the (differently named) run directory
-        if p.is_file() and p.name != "index.html":
+        # the report's audio links are relative to the (differently named) run directory; the *.abs.yaml renderings of
+        # input_cfg hold this machine's absolute paths by design (the hashed, portable files are input_cfg.<fmt>.yaml)
+        if p.is_file() and p.name != "index.html" and not p.name.endswith(".abs.yaml"):
             h[str(p.relative_to(out))] = sha256_file(p)
     return h
 
@@ -106,8 +107,11 @@ def test_cli_end_to_end(corpus, tmp_path, capsys):
     rc = main(["backhalf", str(run), str(out), "--lhotse-readback"])
     assert rc == 2                                   # UNVERIFIED (no tokenizer dir) is a distinct, non-zero exit
     assert main(["readback", str(out / "packed")]) == 0
-    assert main(["verify-attestation", str(out / "gate_attestation.json"), str(out / "packed")]) == 0
     capsys.readouterr()
+    # the attestation matches the pack, but it is UNVERIFIED: that is said, and it is not exit code 0
+    assert main(["verify-attestation", str(out / "gate_attestation.json"), str(out / "packed")]) == 2
+    said = capsys.readouterr().out
+    assert "gate status: UNVERIFIED" in said and "does not pass" in said and "valid" not in said
 
 
 def test_core_model_refuses_flex_only_modes(corpus, tmp_path):

@@ -2,13 +2,20 @@
 
 Outputs under ``out_dir``::
 
-    flat/<split>.jsonl  flat/audio/<h2>/<segment_id>.flac       (NeMo AED rows, relative audio paths)
+    flat/<split>.jsonl  flat/audio/<h2>/<segment_id>.flac       (NeMo AED rows, audio paths relative to the manifest)
     nemo_tar/<split>/<lang>/<mode>/<source-slug>/audio_<k>.tar
                                                   sharded_manifests/manifest_<k>.json
                                                   manifest.jsonl  shards.json
     shar/<same family dirs>/cuts.<k>.jsonl.gz  recording.<k>.tar   (Lhotse SHAR)
     examples.jsonl      per-example expectations derived from the canonical rows (read-back oracle)
     pack_index.json     families, shards (sha256, counts, durations), flat manifests, dataset_hash
+
+A pack directory holds exactly one pack: whatever an earlier pack left there is removed before the first write, so a
+re-split or a smaller dataset never leaves shards of the previous build behind (the attestation's closure hash covers
+every file under the directory). Only a directory that an earlier pack demonstrably wrote is cleared: it holds
+``pack_index.json`` (a finished pack) or ``.itdb-pack-in-progress`` (written before anything else is touched and removed
+after ``pack_index.json``, so an interrupted pack is recognised too). A directory with files that are not part of a pack,
+or with ``flat/``, ``nemo_tar/``, ``shar/`` or ``examples.jsonl`` but neither of those two files, is refused untouched.
 
 Shards close at 1 GiB or 5,000 examples (D-12). Tar members are named ``audio/<h2>/<segment_id>.flac``;
 original paths/basenames never reach the output. Rows are ordered by a stable hash of ``example_id``.
@@ -18,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import shutil
 import tarfile
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -158,10 +166,58 @@ def _shard_groups(items: list[tuple[dict, int]], cfg: PackConfig) -> list[list[t
     return out
 
 
-def pack_dataset(rows: list[dict], audio_root, out_dir, cfg: PackConfig | None = None) -> dict:
+PACK_MARKER = ".itdb-pack-in-progress"      # present from the first write of a pack until its pack_index.json is written
+PACK_ENTRIES = ("flat", "nemo_tar", "shar", "examples.jsonl", "pack_index.json", PACK_MARKER)   # all a pack directory may hold
+
+
+def _written_by_a_pack(out: Path) -> bool:
+    """True when ``out`` holds the marker of an interrupted pack or the index of a finished one."""
+    if (out / PACK_MARKER).is_file():
+        return True
+    try:
+        idx = json.loads((out / "pack_index.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(idx, dict) and str(idx.get("schema", "")).startswith("itdb.pack/")
+
+
+def clear_previous_pack(out: Path) -> None:
+    """Remove an earlier pack from ``out`` (see the module docstring); refuse a directory that holds anything else, and a
+    directory with pack-named entries that no pack demonstrably wrote. Nothing is deleted when it refuses."""
+    if not out.exists():
+        return
+    foreign = sorted(p.name for p in out.iterdir() if p.name not in PACK_ENTRIES)
+    if foreign:
+        raise PackError([f"{out} holds entries that are not part of a pack: {foreign[:5]}. Every file under the pack "
+                         "directory is covered by the attestation, so the packer only writes into an empty directory or "
+                         "over an earlier pack. Remove them or choose another directory"])
+    present = sorted(p.name for p in out.iterdir())
+    if present and not _written_by_a_pack(out):
+        raise PackError([f"{out} holds {present} but no pack_index.json and no {PACK_MARKER}, so nothing shows that an "
+                         "earlier itdb pack wrote them, and the packer does not delete them. If they are your own files, "
+                         "choose another output directory. If they are what remains of an earlier pack, delete them "
+                         "yourself and run again"])
+    (out / PACK_MARKER).write_text("itdb pack in progress\n", encoding="utf-8")   # first: an interruption stays recognisable
+    (out / "pack_index.json").unlink(missing_ok=True)       # then: without its index the directory is no longer a pack
+    for name in PACK_ENTRIES:
+        p = out / name
+        if name == PACK_MARKER:
+            continue
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p)
+        else:
+            p.unlink(missing_ok=True)
+
+
+def pack_dataset(rows: list[dict], audio_root, out_dir, cfg: PackConfig | None = None, *, finalize=None) -> dict:
+    """``finalize(index)`` runs once every shard is on disk and before ``pack_index.json`` is written (the last write
+    into the pack directory): the caller may record files derived from the index (the ``input_cfg`` files) in it."""
     cfg = cfg or PackConfig()
     out = Path(out_dir)
     rows = validate_for_pack(rows, cfg)
+    clear_previous_pack(out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / PACK_MARKER).write_text("itdb pack in progress\n", encoding="utf-8")
     cache = _AudioCache(audio_root, cfg.verify_row_pcm_hash)
     fams = _families(rows)
     index: dict = {"schema": "itdb.pack/v1", "contract_version": "itcontracts/1.0", "model": cfg.model,
@@ -180,7 +236,7 @@ def pack_dataset(rows: list[dict], audio_root, out_dir, cfg: PackConfig | None =
     for r in rows:
         data, h, n = cache.get(r)
         oracle.append({"example_id": r["example_id"], "segment_id": r["segment_id"], "split": r["grouping"]["split"],
-                       "lang": r["language"]["target_lang"], "mode": r["output_mode"],
+                       "lang": r["language"]["target_lang"], "source_lang": r["language"]["source_lang"], "mode": r["output_mode"],
                        "family": names.family_key(r["grouping"]["split"], r["language"]["target_lang"],
                                                   r["output_mode"], r["source"]["source_id"]),
                        "text": r["text"]["targets"][r["output_mode"]]["text"], "num_samples": n,
@@ -234,8 +290,11 @@ def pack_dataset(rows: list[dict], audio_root, out_dir, cfg: PackConfig | None =
                        "families": len(fams)}
     index["dataset_hash"] = sha256_text(canonical_json(sorted(
         (o["example_id"], o["split"], o["text"], o["pcm_sha256"], o["num_samples"]) for o in oracle)))
+    if finalize is not None:
+        finalize(index)
     (out / "pack_index.json").write_text(json.dumps(index, indent=1, sort_keys=True, ensure_ascii=False) + "\n",
                                          encoding="utf-8")
+    (out / PACK_MARKER).unlink()           # the pack is complete: pack_index.json now shows that a pack wrote it
     return index
 
 
@@ -275,5 +334,8 @@ def _write_nemo_family(fdir: Path, groups, cache: _AudioCache, cfg: PackConfig, 
     doc = {"family": key, "manifest": "manifest.jsonl", "manifest_sha256": mh, "shards": shards,
            "n_members": sum(s["n_members"] for s in shards)}
     (fdir / "shards.json").write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    # the per-shard hashes are repeated here so that pack_index.json (bound by the attestation's pack_index_sha256) names
+    # every file a tarred run consumes; manifest.jsonl is the byte concatenation of the sharded manifests in shard order
     return {"shards_json": "shards.json", "n_shards": len(shards), "n_members": doc["n_members"],
-            "manifest": "manifest.jsonl", "manifest_sha256": mh}
+            "manifest": "manifest.jsonl", "manifest_sha256": mh,
+            "shards": [{k: s[k] for k in ("file", "sha256", "bytes", "manifest", "manifest_sha256", "n_members")} for s in shards]}

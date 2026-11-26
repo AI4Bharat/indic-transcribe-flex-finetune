@@ -29,7 +29,9 @@ class BackHalfParams(BaseModel):
     export_profile: Literal["internal", "public"] = "internal"   # public fails closed without redistribution + registered licence
     license_registry: Optional[str] = None
     budgets: dict[str, float] = {}          # per reason-code budget overrides for the gate
-    split_ratios: Optional[dict[str, float]] = None   # e.g. {train: 0.7, dev: 0.15, test: 0.15}; default 0.96/0.02/0.02 (tiny data then has NO dev rows)
+    # e.g. {train: 0.7, dev: 0.15, test: 0.15}; default 0.96/0.02/0.02. Changing it after a PASS build needs `resplit: true`
+    split_ratios: Optional[dict[str, float]] = None
+    resplit: bool = False                   # discard the frozen split registry when split_ratios differ from the ones it was written with
     nemo_python: Optional[str] = None       # NeMo 3.x interpreter for the required NeMo-tar read-back (default $ITDB_NEMO_PYTHON)
 
 
@@ -62,5 +64,5 @@ class BackHalf(Processor):
                          tokenizer_dir=p.tokenizer_dir or self.recipe.models.tokenizer.path, near_dedup=p.near_dedup,
                          formats=tuple(p.formats), lhotse_readback=p.lhotse_readback, export_profile=p.export_profile,
                          license_registry=p.license_registry, budgets={**self.recipe.qa.gate_budgets(), **p.budgets} or None, nemo_python=p.nemo_python,
-                         split_cfg=SplitConfig(ratios=dict(p.split_ratios)) if p.split_ratios else None)
+                         split_cfg=SplitConfig(ratios=dict(p.split_ratios)) if p.split_ratios else None, resplit=p.resplit)
         return s
