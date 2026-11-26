@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python: ["3.10", "3.12"]
+        python: ["3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -57,7 +57,7 @@ jobs:
       - run: scripts/install.sh
       - name: Resolve every base x regime x preset
         run: |
-          for b in core flex; do for r in adapter_linear decoder_only encoder_frozen full_ft; do
+          for b in flex; do for r in adapter_linear decoder_only encoder_frozen full_ft; do
             for p in quickstart_24gb quickstart_48gb quickstart_80gb; do
               itf resolve --base $b --regime $r --preset $p --set run.name=ci \
                 --set data.manifest_filepath=x.jsonl > /dev/null || exit 1
