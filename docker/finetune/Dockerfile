@@ -1,6 +1,6 @@
 # EXPERIMENTAL / UNSUPPORTED for v1: template only, not built or verified. Use the pip install in the README.
 # syntax=docker/dockerfile:1
-# Release image: stock NeMo 3.1.0 (canonical runtime, D-2) + this toolkit.
+# Release image: stock NeMo 3.1.0 (canonical runtime) + this toolkit.
 #
 # UNVERIFIED / release-blocking: the base image MUST be pinned by digest taken from the NGC image that
 # passed the NeMo 3.1.0 lab smoke. The default below is a deliberate placeholder so an unpinned build fails

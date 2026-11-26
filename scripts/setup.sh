@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# One-command first-time setup: venv (Python 3.10-3.12) + NeMo 3.0.0 + the three packages + both doctors.
+# One-command first-time setup: venv (Python 3.12) + NeMo 3.0.0 + the three packages + both doctors.
 #   scripts/setup.sh [--venv DIR] [--no-nemo]      default venv: .venv ; --no-nemo = CPU-only (no training / decoding)
-# Afterwards:  source .venv/bin/activate ; huggingface-cli login ; itf fetch-model --family <core|flex>
+# Afterwards:  source .venv/bin/activate ; huggingface-cli login ; itf fetch-model
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VENV=".venv"; NEMO=1
@@ -14,19 +14,19 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# pick a Python 3.10-3.12 (NeMo 3.0.0 does not support 3.13)
+# pick Python 3.12: constraints.txt pins numpy 2.5.5 / scipy 1.18.1 (need >= 3.12) and NeMo 3.0.0 is documented for 3.12 only
 PY="${PYTHON:-}"
 if [ -z "$PY" ]; then
-  for c in python3.12 python3.11 python3.10 python3; do
-    if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if (3,10) <= sys.version_info[:2] <= (3,12) else 1)' 2>/dev/null; then PY="$c"; break; fi
+  for c in python3.12 python3; do
+    if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3,12) else 1)' 2>/dev/null; then PY="$c"; break; fi
   done
 fi
 if [ -z "$PY" ]; then
-  echo "error: no Python 3.10, 3.11 or 3.12 found (NeMo 3.0.0 does not support 3.13+)." >&2
+  echo "error: no Python 3.12 found (the pinned constraints.txt need 3.12; NeMo 3.0.0 is documented for 3.12)." >&2
   echo "       install one (e.g. 'uv python install 3.12' or your package manager) or set PYTHON=/path/to/python3.12" >&2
   exit 1
 fi
-"$PY" -c 'import sys; sys.exit(0 if (3,10) <= sys.version_info[:2] <= (3,12) else 1)' || { echo "error: $PY is not Python 3.10-3.12" >&2; exit 1; }
+"$PY" -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3,12) else 1)' || { echo "error: $PY is not Python 3.12" >&2; exit 1; }
 for tool in ffmpeg; do command -v "$tool" >/dev/null 2>&1 || echo "warning: $tool not found on PATH (needed by the data builder); install it with your package manager" >&2; done
 { ldconfig -p 2>/dev/null | grep libsndfile >/dev/null; } || echo "warning: libsndfile not found (apt install libsndfile1)" >&2
 
@@ -61,6 +61,22 @@ if [ "$NEMO" = 1 ]; then
   echo ">> installing NeMo 3.0.0 (large download)"
   python -m pip install "nemo_toolkit[asr]==3.0.0" -c constraints.txt
 fi
+echo ">> checking the environment (pip check; NeMo import smoke unless --no-nemo)"
+REMEDY="delete $VENV and re-run scripts/setup.sh; if pip printed 'Skipping page ... Content-Type: Unknown' for a PyPI index page, that is the cause: re-run"
+if ! PIPCHECK="$(python -m pip check 2>&1)"; then
+  echo "error: pip check found a broken dependency set:" >&2
+  echo "$PIPCHECK" >&2
+  echo "       fix: $REMEDY" >&2
+  exit 1
+fi
+if [ "$NEMO" = 1 ]; then
+  if ! SMOKE="$(python -c 'import torch.utils.tensorboard, nemo.collections.asr' 2>&1)"; then
+    echo "error: NeMo import smoke failed (torch.utils.tensorboard, nemo.collections.asr):" >&2
+    echo "$SMOKE" | tail -n 5 >&2
+    echo "       likely a tensorboard/protobuf mismatch from a partial install; fix: $REMEDY" >&2
+    exit 1
+  fi
+fi
 echo ">> doctors"
 itdb doctor --repo . || { echo "itdb doctor reported problems (see above)" >&2; exit 1; }
 itf doctor
@@ -69,5 +85,5 @@ cat <<MSG
 Setup done. Next:
   source $VENV/bin/activate
   huggingface-cli login                 # or: export HF_TOKEN=...   (accept the model licence on the Hub first)
-  itf fetch-model --family <core|flex>  # downloads the .nemo and verifies its sha256
+  itf fetch-model  # downloads the .nemo and verifies its sha256
 MSG

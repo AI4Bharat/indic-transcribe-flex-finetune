@@ -7,7 +7,7 @@ name = "indic-transcribe-contracts"
 version = "1.0.3"
 description = "Shared contracts for the indic-transcribe data and fine-tuning repositories: language registries, prompt tuples, tokenizer lock, JSON Schemas and validators."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
 dependencies = ["jsonschema>=4.18", "pyyaml>=6.0"]
 
