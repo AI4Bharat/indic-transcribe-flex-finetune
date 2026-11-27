@@ -40,7 +40,8 @@ improvement >= 2 %); `--new-language` waives it when the base has no score.
 ## Safety gate
 
 Silence hallucination <= 0.01 and no more than +0.5 pp over base; literal `REDACTED` rate <= 0.001; zero
-`<unk>`/U+FFFD in hypotheses; wrong-script excess no more than +0.5 pp over base. Silence hallucination is measured on rows with
+`<unk>`/U+FFFD in hypotheses; wrong-script excess no more than +0.5 pp over base; no more runaway-insertion rows than the base model on the same suite
+([evaluation](evaluation.md#safety-metrics-each-next-to-its-null)). Silence hallucination is measured on rows with
 `is_silence: true` or an empty reference: a suite with no such rows leaves it unmeasured, so the safety gate is
 `insufficient_evidence`, not `pass`.
 

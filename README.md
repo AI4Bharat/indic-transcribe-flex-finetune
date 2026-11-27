@@ -488,14 +488,18 @@ Fine-tuning:
 * **The shipped learning rates are uncalibrated starting values.** The default is 5e-5 (`--recipe mid`, `adapter_linear`). With it, dev WER on a real
   38 h Kannada run did not move in 400 optimizer steps (28.28 % to 28.30 %; data the base model most likely saw in training). Watch the validation metric, run `itf certify` for forgetting, and set
   `--set optim.lr=...` yourself if needed. See [docs/finetune/hyperparameters.md](docs/finetune/hyperparameters.md).
+* **Full fine-tuning (`full_ft`) on one language is not recommended without multilingual replay data.** With Core on 38 h of Kannada-only data,
+  1,000 steps at the default 5e-5 made held-out Kannada WER about 1.8 to 1.9 points worse (35.70 to 37.49 and 37.64 in two runs). An earlier, larger loss on
+  every language was a BatchNorm bug, fixed in fix release 2 (`train.batchnorm_stats`, see [docs/finetune/hyperparameters.md](docs/finetune/hyperparameters.md)).
+  Run `itf certify` before using such a model.
 * The 24 GB claim is untested on a real 24 GB card (see "Measured peak GPU memory" for the emulation and the 16 GB laptop run).
 * Multi-GPU training of this model is not yet verified.
 * Training from tarred or SHAR output is not verified for this model (flat JSONL is).
 * `.nemo` exports are decode-verified. safetensors and adapter packages: the reload-and-decode procedure was verified on an H100 with a
   standalone script; the `itf parity` path that automates it has not yet been run under NeMo. Parity never compares logits.
 * `itf average` is tested on synthetic checkpoints only, not on a real 5 GB run.
-* Silence hallucination, the literal `REDACTED` token, language switching, `<unk>` output and Hindi-belt language confusion are
-  measured by `itf eval` (safety block) and gated by `itf certify`. Pseudo-labelling, LoRA, SLERP, EMA selection and automatic
+* Silence hallucination, the literal `REDACTED` token, language switching, `<unk>` output, runaway insertions (a decode much longer
+  than its reference, listed per utterance) and Hindi-belt language confusion are measured by `itf eval` (safety block) and gated by `itf certify`. Pseudo-labelling, LoRA, SLERP, EMA selection and automatic
   tokenizer extension are not in v1.
 * Docker (`docker/`) is experimental and not a supported v1 path.
 * Colab ([examples/notebooks](examples/notebooks)): the Flex notebook is unverified: it has never been executed (not on Colab, not on a 24 GB GPU, not headlessly).

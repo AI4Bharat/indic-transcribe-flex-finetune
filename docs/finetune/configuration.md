@@ -36,6 +36,7 @@ makes the batch sequence depend on thread timing and the DDP ranks would cut dif
 | `flex.*` | mode-replay minimums and `preservation_exception` ([flex modes](flex_modes.md)) |
 | `optim.*`, `train.*`, `spec_augment.*` | starting recipe ([hyperparameters](hyperparameters.md)) |
 | `train.monitor` | `val_wer_avg` (default) or `val_macro_wer` (macro over `<lang>-<mode>` validation loaders) |
+| `train.batchnorm_stats` | `frozen` (default): every BatchNorm layer stays in eval mode for the whole run, so its running statistics stay the released ones (its weight and bias still train); `update`: BatchNorm layers that train update their running statistics from each batch, as in stock NeMo training. Recorded in `run_state.json` with the number of pinned layers. See [hyperparameters](hyperparameters.md#batchnorm-statistics) |
 | `cluster.*` | `local`, `torchrun`, `slurm` launchers |
 
 ## Batch size and memory knobs

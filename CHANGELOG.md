@@ -1,6 +1,53 @@
 # Changelog
 
-## Fix release 1 (unreleased)
+## Fix release 2 (unreleased)
+
+### Upgrading
+
+* **A run started with fix release 1 cannot be resumed after upgrading.** Its saved config has no `train.batchnorm_stats` key:
+  `itf train` refuses it ("exists with a different resolved config") and the run's `train.sh` / `train.sbatch` refuses it
+  ("train.batchnorm_stats is missing"). Its BatchNorm statistics have already drifted (see below), so start it again under a new
+  `run.name`.
+* `itf certify` can now fail the safety gate on runaway insertions (see below). Evaluation results written by fix release 1 are still
+  accepted: certify recomputes every safety metric from `utterances.jsonl`.
+* No command-line flag or config key was removed.
+
+### What was broken in fix release 1, and is fixed
+
+**Full fine-tuning let the encoder's BatchNorm statistics drift.** In `full_ft` the 32 BatchNorm layers of the encoder stayed in
+train mode: only BatchNorm whose parameters were all frozen was kept in eval mode, and `full_ft` freezes nothing. BatchNorm running
+statistics are buffers, not parameters, so they moved on every forward pass whatever the learning rate, and after a few hundred
+batches of one language they held the statistics of the last few batches instead of those of the multilingual mixture the model
+was trained on. Every language was then decoded with normalisation the weights were not trained with. This, not the learning
+rate, caused most of the damage reported for full fine-tuning in fix release 1. Measured on Core with 38 h of Kannada, held-out
+normalised WER (base: Kannada 35.70, English 11.69):
+
+* learning rate 1e-30 (weights bit-identical to the base), 200 steps: Kannada 38.50, English 22.58 before the fix; with BatchNorm
+  kept in eval mode the run equals the base in all 8 languages;
+* learning rate 3e-6, 1,000 steps: Kannada 39.40, English 50.28 before the fix; 36.09 and 12.14 with BatchNorm kept in eval mode.
+
+New config key `train.batchnorm_stats`: `frozen` (default) keeps every BatchNorm layer in eval mode for the whole run, so its
+running statistics stay the released ones while its weight and bias still train; `update` restores the earlier behaviour. The
+`adapter_linear`, `decoder_only` and `encoder_frozen` regimes freeze the encoder and already kept its BatchNorm in eval mode; they
+are unaffected. Verified on GPU through `itf train`: at learning rate 1e-30 the export decodes all 1,550 held-out utterances exactly as
+the base model; at 5e-5, and on 2 GPUs with a kill and resume, every BatchNorm buffer is bit-identical to the base on every rank and
+in every checkpoint while all other weights train.
+
+**Runaway decodes were hidden inside WER averages.** A decode that repeats a word, a phrase or a digit string for hundreds of tokens
+on one utterance can move the WER of a 150-utterance language by more than 10 points (one such English utterance did, in a damaged
+run). `itf eval` now reports `runaway_insertion` (normalised hypothesis more than 3 times as long as the reference, in words or in
+characters) and lists every such utterance by id in `eval_report.md`; `itf certify` fails the safety gate when the fine-tuned model
+has more of them than the base model. The existing `repeat_loop` rate only sees one word repeated in a row.
+
+### What is still true after this fix
+
+Full fine-tuning on one language is not recommended without multilingual replay data. With the fix, at the default 5e-5, 1,000
+steps of `full_ft` on 38 h of Kannada-only data still made held-out Kannada about 1.8 to 1.9 points worse (35.70 to 37.49 and 37.64
+in two runs; Malayalam 36.64 to 39.25 in one of them); English stayed within about 1 point. This comes from the weight updates themselves (the run at learning rate 1e-30 equals the base), and is
+what the forgetting certification (`itf certify`) exists to catch. Nothing here shows that full fine-tuning improves the model.
+See [docs/finetune/hyperparameters.md](docs/finetune/hyperparameters.md).
+
+## Fix release 1
 
 The first fix release after the initial publication of this toolkit. It changes behaviour in several places on purpose; read
 "Upgrading" before you update a checkout that has runs in progress.
@@ -17,7 +64,8 @@ The first fix release after the initial publication of this toolkit. It changes 
 * Checkpoint names now carry the optimizer step (`...-step=120.ckpt`); checkpoints with the old names still resume.
 * The default learning rate of full fine-tuning (`full_ft`) in the default tier (`mid`) is now 5e-5 (was 3e-6), the rate of the
   original training scripts; it is not validated for fine-tuning on one language, where full fine-tuning has made held-out WER worse
-  in the runs measured so far (see `docs/finetune/hyperparameters.md`). Other tiers and regimes are unchanged.
+  in the runs measured so far (see `docs/finetune/hyperparameters.md`; most of that damage was a BatchNorm bug, fixed in fix release
+  2). Other tiers and regimes are unchanged.
 * No command-line flag or config key was removed.
 
 ### What was broken in the first release, and is fixed

@@ -8,7 +8,7 @@ deliberately; `itf validate` warns when a preset is used with a regime it was no
 | `adapter_linear` | LinearAdapter modules only (dim 128, pre-norm, dropout 0.05, encoder + decoder) | 0.05 % to 5 % | the low-memory regime; save, strict reload and decode parity verified on NeMo 3.1.0 (Core and Flex smokes); long-run stability not yet measured |
 | `decoder_only` | `transf_decoder`, `log_softmax` | 10 % to 70 % | |
 | `encoder_frozen` | decoder, head, `encoder_decoder_proj` (+ `transf_encoder` where present) | 10 % to 75 % | |
-| `full_ft` | everything | 95 % to 100 % | highest forgetting risk |
+| `full_ft` | everything | 95 % to 100 % | highest forgetting risk; on one language without replay it made held-out WER worse, also for that language ([hyperparameters](hyperparameters.md)) |
 
 Startup prints and saves `parameter_report.json`; zero matched parameters, or a trainable fraction outside
 the regime's range, fails before training.

@@ -54,6 +54,13 @@ It is an approximation, **not** the OIWER lattice scorer; the report states `sco
 | `<unk>` / U+FFFD rate | 0 |
 | wrong-script rate (letter purity < 0.95 or unexpected run >= 3, per expected scripts of the mode) | same rule on the references; `excess` = hypothesis minus reference |
 | repeat-loop rate (> 5 identical consecutive words, absent from the reference) | rate in the references |
+| runaway insertion rate (normalised hypothesis more than 3 times as long as the reference, in words and at least 10 words longer, or in characters without spaces and at least 50 longer) | 0 |
+
+Every runaway-insertion row is listed in `eval_report.md` by id, with its word and character counts and roughly how many WER points of
+its cell it accounts for. One such decode on a 150-utterance language can add more than 10 points to that language's WER, so read
+the list before reading a WER difference. A runaway inside one long token (a digit string with no spaces) shows in characters and
+CER and may barely move WER. The repeat-loop rate sees only one word repeated in a row; the runaway rule also catches repeated
+phrases and unspaced runs.
 
 ## RTFx
 
