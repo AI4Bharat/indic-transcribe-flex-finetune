@@ -40,13 +40,13 @@ a path, `core` / `flex`, or `hf:bodhan-ai/indic-transcribe-flex`; data recipes t
 scripts/install.sh                      # CPU only: config, gate, eval maths, guards, export packaging, tests
 scripts/install.sh --nemo               # + NeMo 3.0.0 from PyPI (training, transcription, reload parity); safetensors is in the default set
 
-# or by hand (contracts first: finetune depends on it by exact version, ==1.0.3)
+# or by hand (contracts first: finetune depends on it by exact version, ==1.0.4)
 pip install -e packages/contracts
 pip install -e "packages/finetune[dev]"                 # CPU only
 pip install -e "packages/finetune[dev,nemo,export,hub]"     # + NeMo 3.0.0 (PyPI) and safetensors
 ```
 
-`indic-transcribe-contracts==1.0.3` is a plain dependency of `indic-transcribe-finetune`, resolved from the sibling
+`indic-transcribe-contracts==1.0.4` is a plain dependency of `indic-transcribe-finetune`, resolved from the sibling
 `packages/contracts` directory of this repository (there is no wheel to download). The exact version is also checked in code
 (`itf doctor` prints `contracts source: contracts`).
 

@@ -12,7 +12,7 @@ This repository holds three independently installable packages:
 
 | Package | CLI | Role |
 |---|---|---|
-| [`packages/contracts`](packages/contracts) | `itcontracts` | shared contract (`indic-transcribe-contracts` 1.0.3): language / prompt registries, tokenizer SHA-256 lock, JSON Schemas, reason codes, validators |
+| [`packages/contracts`](packages/contracts) | `itcontracts` | shared contract (`indic-transcribe-contracts` 1.0.4): language / prompt registries, tokenizer SHA-256 lock, JSON Schemas, reason codes, validators |
 | [`packages/data`](packages/data) | `itdb` | data builder: ingest, canonical audio, text normalisation, QA, dedup, splits, packing, HTML report, **PASS attestation** |
 | [`packages/finetune`](packages/finetune) | `itf` | fine-tuning, evaluation, forgetting certification, checkpoint averaging, export, parity |
 
@@ -34,7 +34,7 @@ raw audio + transcripts
 > `.nemo` exports are decode-verified. For safetensors and adapter packages the reload-and-decode procedure was verified token-exact on an
 > H100 with a standalone script (counts in [docs/finetune/export.md](docs/finetune/export.md)); the `itf parity` code path that automates it is CPU-tested and not yet run
 > under NeMo.
-> **Multi-GPU training is not yet verified for this model.**
+> **Multi-GPU:** `itf train --launch --cluster torchrun` on 2 GPUs of one node, `full_ft` at 5e-5, 60 steps, killed after the step-40 checkpoint and resumed with the same launcher, completed with world size 2 and the BatchNorm buffers unchanged (one run, fix release 3). Not verified: 3 or more ranks, `--cluster slurm`, several nodes.
 > Training from tarred output is not yet verified for this model.
 > Training from SHAR output is not verified for this model.
 > Docker is experimental and not a supported path. Colab notebooks: see "Known limitations".
@@ -106,7 +106,7 @@ the version. Two combinations were tested, and no others are recommended: (a) th
 over a CPU install worked with NeMo 3.0.0 (about 6.5 GB of wheels).
 
 `constraints.txt` holds the exact versions the data builder was verified with (output bytes depend on soxr, libsndfile and numpy).
-`indic-transcribe-finetune` and `indic-transcribe-data` both depend on `indic-transcribe-contracts==1.0.3`, satisfied by
+`indic-transcribe-finetune` and `indic-transcribe-data` both depend on `indic-transcribe-contracts==1.0.4`, satisfied by
 `packages/contracts`; install it first (the scripts do).
 
 **Get the model.** The released models are public but **gated** on Hugging Face: accept the licence on the model page, then log in
@@ -216,12 +216,12 @@ re-reports the same status and exit code.
    manifest whose audio no longer resolves (`audio_filepath ... is relative and ... does not exist`).
    **Short runs / small data:** an integer `train.val_check_interval` counts training *batches across epochs*
    (`check_val_every_n_epoch=None`), so a corpus smaller than the interval still validates and writes checkpoints; a float
-   is a fraction of one epoch. Unless you set it, it defaults to `min(recipe value, max(1, max_steps // 10))` batches.
+   is a fraction of one epoch. Unless you set it, it defaults to `min(recipe value, max(1, max_steps // 10))` optimizer steps, converted to batches by `preset.accum_grad_batches` (see docs/finetune/hyperparameters.md).
    **Disk space.** Restoring the model unpacks the whole `.nemo` (about 4.9 GB) into `$TMPDIR` for every rank. Each checkpoint was measured at 3.7 to
    4.5 GB (`adapter_linear`; more when most parameters train, because the optimizer state is saved). A run keeps `train.save_top_k` (default 5)
    best checkpoints plus `*-last.ckpt`, and one more is on disk while a save is in progress: the default budget is about 7 checkpoints plus the
    unpacked model, roughly 35 to 40 GB; `--set train.save_top_k=1` brings it to about 15 to 20 GB. Short runs validate (and so checkpoint) every
-   `max(1, max_steps // 10)` batches, so even a 10-step run writes several checkpoints (a 10-step laptop run needed more than 15 GB). `itf train`
+   `max(1, max_steps // 10)` optimizer steps, so even a 10-step run writes several checkpoints (a 10-step laptop run needed more than 15 GB). `itf train`
    checks free space at start: an error when it cannot unpack the model or write the first checkpoints, a warning when below the full budget.
    Checkpoints are written directly into the run's `checkpoints/` directory (no longer staged in `$TMPDIR`; the earlier `Invalid cross-device link`
    message came from Lightning's staging there). Unit-tested; a run with `$TMPDIR` on another filesystem than the output directory has not been repeated.
@@ -232,7 +232,7 @@ re-reports the same status and exit code.
    traces of a failing 2-GPU run show the ranks leaving an epoch at different batches and one rank entering the checkpoint callback alone.
    That the error text (`SymIntArrayRef` / 1 EB allocation) then follows from mismatched collectives is inferred, not observed.
    Verified: 2 and 3 GPUs of one node with `--cluster torchrun`, and 2 GPUs with a plain `itf train`, across epoch boundaries, each with a
-   Multi-GPU training of this model is not yet verified on a GPU.
+   Verified once: 2 GPUs with `--cluster torchrun`, kill and resume (see the note at the top); `--cluster slurm`, more than 2 ranks and multi-node are not verified.
    **Flex: declare the mode mix.** Add `--set data.mode_share.native=0.35 --set data.mode_share.itn=0.29 --set data.mode_share.romanized=0.36`
    (the shares of the three modes in your train manifest; count the `itn` / `romanized` columns of `train.jsonl`): without them
    `itf validate` / `itf train` refuse with the native-only guard even though the manifest holds all three modes. The declaration is compared
@@ -444,6 +444,17 @@ run above used the Core tokenizer and native mode; the Flex ITN / romanized targ
 `INDIC_TRANSCRIBE_TOKENIZER_DIR`), and fine-tuning (markers `nemo` / `gpu` deselected). CI runs all three plus both release scans:
 `itdb doctor --repo .` and `python scripts/scan_release.py`.
 
+**What a green CI does and does not prove.** The released tokenizer files are not committed to this repository (they
+belong to the model release). In the `test` job every test that needs them is skipped, and pytest lists those skips,
+so a green `test` job proves the logic tests only: it says nothing about the tokenizer tests (zero-`<unk>` gates,
+per-language tables, tokenizer lock). The `tokenizer-tests` job runs only when the repository has the `HF_TOKEN`
+secret: it fetches the tokenizer files from the pinned model releases (`scripts/fetch_tokenizers.py`) and runs the
+whole contracts, data and fine-tuning suites with `INDIC_TRANSCRIBE_REQUIRE_TOKENIZERS=1`, which turns every such skip
+into a failure. Without the secret (a fork, for example) that job shows as skipped, and nothing about the tokenizer
+tests is proved. To run them yourself: `python scripts/fetch_tokenizers.py <dir>` (or point
+`INDIC_TRANSCRIBE_TOKENIZER_DIR` at a directory with `core/` and `flex/` tokenizer folders) and set the
+same two variables.
+
 ## Outputs of the data builder
 
 ```
@@ -493,7 +504,7 @@ Fine-tuning:
   every language was a BatchNorm bug, fixed in fix release 2 (`train.batchnorm_stats`, see [docs/finetune/hyperparameters.md](docs/finetune/hyperparameters.md)).
   Run `itf certify` before using such a model.
 * The 24 GB claim is untested on a real 24 GB card (see "Measured peak GPU memory" for the emulation and the 16 GB laptop run).
-* Multi-GPU training of this model is not yet verified.
+* Multi-GPU training of this model is verified on 2 GPUs of one node (`--cluster torchrun`, one kill and resume) only: not Slurm, not more than 2 ranks, not multi-node.
 * Training from tarred or SHAR output is not verified for this model (flat JSONL is).
 * `.nemo` exports are decode-verified. safetensors and adapter packages: the reload-and-decode procedure was verified on an H100 with a
   standalone script; the `itf parity` path that automates it has not yet been run under NeMo. Parity never compares logits.

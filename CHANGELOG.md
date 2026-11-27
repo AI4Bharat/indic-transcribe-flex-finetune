@@ -1,6 +1,44 @@
 # Changelog
 
-## Fix release 2 (unreleased)
+## Fix release 3 (unreleased)
+
+### Upgrading
+
+* The default validation cadence changed (see below): a run resumed from fix release 2 keeps its saved config, so it keeps its
+  old cadence; only runs started after the upgrade use the new one.
+* **The contracts package is now 1.0.4, and `itf train` refuses a data-gate attestation written by an earlier builder.** An attestation
+  records the exact contracts version (`contracts_dependency`); one issued with 1.0.3 fails with
+  `schema: contracts_dependency: 'indic-transcribe-contracts==1.0.4' was expected`. Re-issue it by re-running the data builder's back
+  half (`itdb backhalf`, or `itdb run` on the same recipe) with this version; the packed data is not changed by the version, only the attestation is.
+  (Observed with a fix release 2 attestation of a 38 h Kannada set; the same check covers every attestation.) The bump is because
+  the contracts package gained the contract of a third model family that this repository does not use; `constraints.txt`,
+  `pyproject.toml` and the docs name 1.0.4.
+### Changed
+
+* **Default validation cadence counted in optimizer steps.** Lightning counts an integer `train.val_check_interval` in training batches,
+  one optimizer step being `preset.accum_grad_batches` batches; the default (recipe value, at most `max_steps // 10`) was handed over
+  as batches, so a preset with 4 batches per step validated 4 times more often than intended (every 25 steps in a 1,000-step run).
+  The recipe values are now `low` 100, `mid` 250, `high` 500 optimizer steps and are multiplied by `accum_grad_batches`.
+  An explicit `--set train.val_check_interval=N` is unchanged (batches; a float is a fraction of an epoch). In one test series the
+  1,000-step adapter runs took about 8.7 h against about 2 h for the other runs; the cadence is the likely cause, not isolated by a
+  controlled run.
+* The data gate reports an attestation without `pack_index_sha256` (an older builder) once, not once per source, and the data guide
+  says what to do about it.
+
+### CI
+
+* The `tokenizer-tests` job fetches the Core and Flex tokenizer files only (`scripts/fetch_tokenizers.py`) and runs the three suites with
+  `INDIC_TRANSCRIBE_REQUIRE_TOKENIZERS=1`: a tokenizer skip is a failure there. The `test` job lists its skips. See "What a green CI does and does not prove" in the README.
+* A test covers `itf scan` on a linked worktree or submodule, whose `.git` is a pointer file holding an absolute path (already ignored).
+
+### Docs
+
+* The hyperparameters page no longer shows epoch counts and an audio-per-update column that no recipe file contains; it shows the
+  recipe's `max_steps` and the validation cadence. The troubleshooting advice "drop one tier" (which raises the learning rate of
+  `adapter_linear`) now says to lower `optim.lr`; a note on a multi-GPU hang when every clip of one rank's batch fails to load was added.
+* Fixed two paths in the data interfaces guide and wording in the evaluation guide.
+
+## Fix release 2
 
 ### Upgrading
 
