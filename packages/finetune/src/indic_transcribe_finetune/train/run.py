@@ -183,8 +183,13 @@ def build_model(ctx: RunContext, trainer):
     if rm.is_rank_zero():
         report.write(ctx.run_dir / rm.FILES["params"])
     print(report.text())
-    print(f"pinned {pin_frozen_batchnorm(model)} frozen BatchNorm modules to eval (running stats must not drift)")
-    rm.update(ctx.run_dir, parameter_report={k: getattr(report, k) for k in ("total", "trainable", "fraction")})
+    mode = cfg.train.batchnorm_stats
+    pinned = pin_batchnorm(model, all_modules=mode == "frozen")
+    print(f"pinned {pinned} BatchNorm modules to eval (train.batchnorm_stats={mode}"
+          + (": running statistics stay the released ones)" if mode == "frozen" else
+             ": only those with all parameters frozen; trainable ones update their running statistics)"))
+    rm.update(ctx.run_dir, parameter_report={k: getattr(report, k) for k in ("total", "trainable", "fraction")},
+              batchnorm={"stats": mode, "pinned": pinned})
     d = OmegaConf.create(ctx.model_cfg)
     model.setup_training_data(d.train_ds)
     model.setup_multiple_validation_data(d.validation_ds)
@@ -192,15 +197,43 @@ def build_model(ctx: RunContext, trainer):
     return model
 
 
-def pin_frozen_batchnorm(model) -> int:
-    """BatchNorm running statistics are buffers: freezing parameters does not stop train-mode updates. Keep every
-    BatchNorm whose parameters are all frozen in eval mode, surviving later ``model.train()`` calls."""
-    from torch.nn.modules.batchnorm import _BatchNorm
+def has_running_stats(m) -> bool:
+    """True for a normalisation layer that keeps running statistics: every BatchNorm variant (``BatchNorm1d/2d/3d``,
+    ``SyncBatchNorm``, lazy ones) and an ``InstanceNorm`` built with ``track_running_stats=True``. LayerNorm and
+    GroupNorm keep none and are never touched."""
+    from torch.nn.modules.batchnorm import _NormBase
+    return isinstance(m, _NormBase) and bool(m.track_running_stats) and getattr(m, "running_mean", None) is not None
+
+
+def _pinned_train(self, mode: bool = True):
+    return self                     # stays in eval mode whatever model.train() asks
+
+
+def _keep_eval(module, args):
+    module.training = False         # also when something sets ``.training`` directly (Lightning restores modes that way)
+
+
+def pin_batchnorm(model, all_modules: bool = True) -> int:
+    """Keep BatchNorm modules in eval mode for the whole run. Returns how many were pinned.
+
+    BatchNorm running statistics are buffers, not parameters: in train mode every forward pass moves them toward the
+    statistics of the current batch (momentum 0.1, so they track the last few dozen batches), whatever the learning
+    rate, and a frozen parameter does not stop it. The released model's statistics were accumulated over its full
+    multilingual training mixture. Fine-tuning on one language replaces them with that language's statistics within
+    a few hundred steps, and every other language, and the target language itself, is then decoded with normalisation
+    the weights were never trained with. ``all_modules=True`` (``train.batchnorm_stats: frozen``, the default) pins
+    every layer with running statistics; the affine weight and bias still train. ``all_modules=False`` (``update``)
+    pins only those whose parameters are all frozen, the behaviour of stock NeMo training for trainable ones.
+
+    A pinned module ignores ``train()`` (Lightning's and NeMo's switches back to training after validation) and is
+    forced back to eval mode before each forward pass, so no path that sets ``.training`` can re-enable updates."""
+    import types
     n = 0
     for m in model.modules():
-        if isinstance(m, _BatchNorm) and not any(p.requires_grad for p in m.parameters()):
+        if has_running_stats(m) and (all_modules or not any(p.requires_grad for p in m.parameters())):
             m.eval()
-            m.train = lambda mode=True, _m=m: _m
+            m.train = types.MethodType(_pinned_train, m)
+            m.register_forward_pre_hook(_keep_eval)
             n += 1
     return n
 

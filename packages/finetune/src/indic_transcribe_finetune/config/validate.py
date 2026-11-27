@@ -7,6 +7,8 @@ from ..adapters import contracts
 from ..errors import ConfigError, PreflightError
 
 SOURCES = ("manifest_filepath", "tarred", "shar_path", "input_cfg")
+#: train.batchnorm_stats values (train.run.pin_batchnorm)
+BATCHNORM_STATS = ("frozen", "update")
 #: static registry for ``_target_`` (D-24). Anything else hard-fails.
 TARGET_REGISTRY = frozenset({"itf.callbacks.MacroAvgWER", "itf.callbacks.RunManifestCallback"})
 #: keys that name what a dataset reads; set through ``data.*`` only, where the data gate binds them to the attestation
@@ -134,6 +136,19 @@ def check_modes(cfg: DictConfig) -> None:
         raise ConfigError(f"data.languages not supported by {cfg.base_model.family} (registry source={contracts.SOURCE}): {bad_langs}")
 
 
+def check_batchnorm_stats(cfg) -> None:
+    """``train.batchnorm_stats`` must be set and known. Every config resolved by this version carries it (config.yaml), so
+    a config without it was resolved by an earlier version: a run launched from such a saved config (``train.sh``,
+    ``train.sbatch``) would otherwise resume under a different BatchNorm behaviour than it started with."""
+    if "batchnorm_stats" not in cfg.train:
+        raise ConfigError("train.batchnorm_stats is missing: this config was resolved by an earlier version of the toolkit, "
+                          "whose full fine-tuning let BatchNorm running statistics drift. Finish the run with the version "
+                          "that started it, or start it again with `itf train` under a new run.name")
+    mode = cfg.train.batchnorm_stats
+    if mode not in BATCHNORM_STATS:
+        raise ConfigError(f"train.batchnorm_stats={mode!r}: one of {list(BATCHNORM_STATS)}")
+
+
 def validate(cfg: DictConfig) -> dict:
     """Run all config-level preflight checks. Returns {'data_source':..., 'flags':[...], 'warnings':[...]}."""
     missing = [k for k in ("base_model", "regime", "preset") if OmegaConf.is_missing(cfg, k)]
@@ -169,4 +184,5 @@ def validate(cfg: DictConfig) -> dict:
         warnings.append(f"preset {cfg.preset.name} is unverified on real hardware (conservative start)")
     if cfg.optim.lr is None:
         raise ConfigError("optim.lr unresolved")
+    check_batchnorm_stats(cfg)
     return {"data_source": src, "flags": flags, "warnings": warnings}
