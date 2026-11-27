@@ -4,4 +4,4 @@ recipe_table:
   lr: {adapter_linear: 2.0e-5, decoder_only: 1.0e-5, encoder_frozen: 1.0e-5, full_ft: 1.0e-5}
   warmup_ratio: 0.03
   max_steps: 100000
-  val_check_interval: 1000
+  val_check_interval: 500   # optimizer steps (converted to batches with preset.accum_grad_batches)
