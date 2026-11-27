@@ -51,3 +51,14 @@ def test_repo_itself_is_clean():
     root = Path(__file__).resolve().parents[2]
     rep = scan_tree(root)
     assert rep["state"] == "pass", rep["reasons"]
+
+
+def test_scan_ignores_the_git_pointer_file_of_a_worktree(tmp_path):
+    # in a linked worktree (or a submodule) `.git` is a file holding an absolute path, not a directory
+    home = "/ho" + "me/"
+    (tmp_path / ".git").write_text(f"gitdir: {home}zed/repo/.git/worktrees/x\n")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / ".git").write_text(f"gitdir: {home}zed/repo/.git/modules/sub\n")
+    assert scan_tree(tmp_path)["state"] == "pass"
+    (tmp_path / "notes.git.txt").write_text(f"{home}zed/x/\n")          # only the exact name is skipped
+    assert scan_tree(tmp_path)["state"] != "pass"
