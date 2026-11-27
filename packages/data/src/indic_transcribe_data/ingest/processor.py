@@ -122,6 +122,8 @@ class Ingest(Processor):
                               "text_raw": r["text"], "lang": r["lang"], "mode": r["mode"], "itn": r["itn"],
                               "romanized": r["romanized"], "speaker_id": r["speaker"], "document_id": r["document"],
                               "declared_duration": r["duration"], "src_settings": source_settings(cfg, model)})
+                if model == "realtime" and r.get("transliterated"):
+                    items[-1]["text_translit"] = r["transliterated"]
         self._digest_audio(items)
         ids = [i["item_id"] for i in items]
         assert len(ids) == len(set(ids)), "item id collision across sources"
@@ -171,4 +173,6 @@ class Ingest(Processor):
                "license_id": cfg.license_id, "redistribution_allowed": cfg.redistribution_allowed,
                "target_derivation": cfg.target_derivation, "code_switch": cfg.code_switch_allowlist,
                "script_hint": cfg.script, "quality": {"decision": "pass", "reason_codes": []}}
+        if item.get("text_translit"):
+            rec["text_translit"] = item["text_translit"]
         return ProcessResult(rec, [])

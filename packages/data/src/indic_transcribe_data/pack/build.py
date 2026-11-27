@@ -57,7 +57,22 @@ class PackConfig:
     verify_row_pcm_hash: bool = True
 
 
-def nemo_row_from_canonical(row: dict, audio_filepath: str, shard_id) -> dict:   # int for NeMo tar manifests, str elsewhere
+def realtime_row_from_canonical(row: dict, audio_filepath: str, shard_id) -> dict:
+    """Realtime training row: NeMo reads audio_filepath, duration, text and target_lang (tokenizer key + prompt key)."""
+    lg = row["language"]
+    return {
+        "id": row["example_id"], "schema_version": "itdb.nemo-rnnt-prompt/v1.0", "audio_filepath": audio_filepath,
+        "duration": row["audio"]["duration"], "text": row["text"]["targets"]["native"]["text"],
+        "lang": lg["target_lang"], "source_lang": lg["source_lang"], "target_lang": lg["target_lang"],
+        "taskname": "asr", "shard_id": shard_id, "segment_id": row["segment_id"],
+        "provenance_ref": (row.get("provenance") or {}).get("provenance_ref")
+        or "prov-" + sha256_text(row["example_id"])[:16],
+    }
+
+
+def nemo_row_from_canonical(row: dict, audio_filepath: str, shard_id, model: str = "flex") -> dict:   # int shard id for NeMo tar manifests, str elsewhere
+    if model == "realtime":
+        return realtime_row_from_canonical(row, audio_filepath, shard_id)
     mode = row["output_mode"]
     itn, rom = MODES[mode].nemo_flags
     lg = row["language"]
@@ -213,6 +228,8 @@ def pack_dataset(rows: list[dict], audio_root, out_dir, cfg: PackConfig | None =
     """``finalize(index)`` runs once every shard is on disk and before ``pack_index.json`` is written (the last write
     into the pack directory): the caller may record files derived from the index (the ``input_cfg`` files) in it."""
     cfg = cfg or PackConfig()
+    if cfg.model == "realtime" and "shar" in cfg.formats:
+        raise PackError(["realtime packs are NeMo tarred + flat manifests; SHAR is not emitted (formats: flat, nemo_tar)"])
     out = Path(out_dir)
     rows = validate_for_pack(rows, cfg)
     clear_previous_pack(out)
@@ -254,7 +271,7 @@ def pack_dataset(rows: list[dict], audio_root, out_dir, cfg: PackConfig | None =
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(data)
                 written.add(r["segment_id"])
-            nr = nemo_row_from_canonical(r, rel, "flat")
+            nr = nemo_row_from_canonical(r, rel, "flat", cfg.model)
             e = validate_nemo_row(nr, model=cfg.model)
             if e:
                 raise PackError([f"{r['example_id']}: {e[0]}"])
@@ -314,7 +331,7 @@ def _write_nemo_family(fdir: Path, groups, cache: _AudioCache, cfg: PackConfig, 
                 tf.addfile(ti, io.BytesIO(data))
                 members.append(name)
         for r, _ in grp:
-            mrows.append(nemo_row_from_canonical(r, names.member_name(r["segment_id"]), k))   # NeMo needs the INTEGER shard id
+            mrows.append(nemo_row_from_canonical(r, names.member_name(r["segment_id"]), k, cfg.model))   # NeMo needs the INTEGER shard id
         for nr in mrows:
             e = validate_nemo_row(nr, model=cfg.model)
             if e:

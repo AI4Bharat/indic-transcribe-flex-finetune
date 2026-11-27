@@ -47,7 +47,7 @@ class TokenizerCfg(Strict):
     # released .nemo, cached); `$INDIC_TRANSCRIBE_TOKENIZER_DIR/<model>` still overrides when set. Shorthand:
     # `models: {tokenizer: core}`.
     path: Optional[str] = None
-    model: Literal["core", "flex"]
+    model: Literal["core", "flex", "realtime"]
     require_zero_unk: Literal[True] = True
 
 
@@ -87,7 +87,7 @@ class SourceCfg(Strict):
     @field_validator("columns")
     @classmethod
     def _cols(cls, v):
-        ok = {"id", "audio", "text", "lang", "mode", "itn", "romanized", "speaker", "document", "duration"}
+        ok = {"id", "audio", "text", "lang", "mode", "itn", "romanized", "speaker", "document", "duration", "transliterated"}
         bad = set(v) - ok
         if bad:
             raise ValueError(f"unknown column keys {sorted(bad)}; allowed {sorted(ok)}")
@@ -119,12 +119,50 @@ class AudioCfg(Strict):
         return self
 
 
+class TransliterationCfg(Strict):
+    """Realtime only, opt-in. argv of a user program that rewrites Latin words of a non-English row in the language's own
+    script (JSON lines in, JSON lines out: see text/translit.py). Nothing is bundled. The manifest column `transliterated`
+    needs no setting here."""
+    command: Optional[list[str]] = Field(default=None, min_length=1)
+    # REQUIRED with a command: your own label for the transliterator (program, modules, model files, tables). It is part
+    # of the text stage's cache key and recorded in the attestation. Change it whenever the transliterator changes:
+    # nothing else reliably notices (the provenance digest hashes only the argv and the files named in it).
+    version: Optional[str] = Field(default=None, min_length=1)
+    timeout_sec: float = Field(default=60.0, gt=0)   # per reply; a program that does not answer in time fails the stage
+
+    @model_validator(mode="after")
+    def _version_with_command(self):
+        if self.command is not None and self.version is None:
+            raise ValueError("text.transliteration.version is required with text.transliteration.command: a label you change "
+                             "whenever the transliterator changes (program, modules, model or table files). It keys the "
+                             "text stage's cache and is recorded in the attestation; nothing else detects such a change")
+        if self.command is None and self.version is not None:
+            raise ValueError("text.transliteration.version is set but text.transliteration.command is not")
+        return self
+
+
+class SurvivalCfg(Strict):
+    """Realtime only. The build FAILS when more than `max_quarantine_fraction` of a language's rows are quarantined: what is
+    left is then a biased slice of the corpus (rows without numbers, names or English words). Languages with fewer than
+    `min_rows` rows are recorded but not judged. Both values are written into the attestation."""
+    max_quarantine_fraction: float = Field(default=0.20, ge=0.0, le=1.0)
+    min_rows: int = Field(default=20, ge=1)
+
+
 class TextCfg(Strict):
     unicode_form: Literal["NFC"] = "NFC"
     record_operations: Literal[True] = True
     require_idempotence: Literal[True] = True
     rupee_policy: Literal["review", "reject"] = "review"
     max_tokens: Optional[int] = Field(default=None, ge=1)
+    # realtime only. ZWNJ is not representable (the tokenizer turns it into a space). quarantine (default): keep the text,
+    # quarantine the row. delete: remove the ZWNJ (traced, counted in the attestation).
+    zwnj: Literal["quarantine", "delete"] = "quarantine"
+    # realtime only. A row with more tokens than 80 ms frames has an infinite CTC loss. quarantine (default) | warn (the row is
+    # packed with ctc_infeasible_warn; counted in the attestation).
+    ctc_infeasible: Literal["quarantine", "warn"] = "quarantine"
+    transliteration: TransliterationCfg = Field(default_factory=lambda: TransliterationCfg())
+    survival: SurvivalCfg = Field(default_factory=lambda: SurvivalCfg())
 
 
 class QADecisionsCfg(Strict):
@@ -249,6 +287,32 @@ class Recipe(Strict):
                 raise ValueError(f"source {s.id}: language {s.language!r} not supported by model {model!r}")
             if model == "core" and s.mode != "native":
                 raise ValueError(f"source {s.id}: core model is native-only (mode {s.mode!r})")
+            if model == "realtime" and s.mode != "native":
+                raise ValueError(f"source {s.id}: realtime model is native-only (mode {s.mode!r})")
+            if model == "realtime" and s.code_switch_allowlist:
+                raise ValueError(f"source {s.id}: code_switch_allowlist does not exist for realtime (the model writes "
+                                 "English-origin words in the native script; supply a transliteration instead)")
+        if model == "realtime":
+            from ..text.realtime import revision_problem
+            problem = revision_problem()
+            if problem:
+                raise ValueError(problem)
+        if model == "realtime" and self.text.max_tokens is not None and self.text.max_tokens > 1000:
+            raise ValueError("text.max_tokens cannot exceed 1000 for realtime: the training dataset drops longer rows silently")
+        rt_stage, aed_stage = "itdb.processors.RealtimeTextNormalizer", "itdb.processors.ScriptAwareNormalizer"
+        targets = [p.target for p in self.processors]
+        if model == "realtime" and aed_stage in targets:
+            raise ValueError(f"realtime recipes use {rt_stage} as the text stage, not {aed_stage}")
+        if model != "realtime":
+            if rt_stage in targets:
+                raise ValueError(f"{rt_stage} is the text stage of the realtime family only (model is {model!r})")
+            if self.text.transliteration.command is not None:
+                raise ValueError("text.transliteration applies to the realtime family only")
+            if self.text.zwnj != "quarantine" or self.text.ctc_infeasible != "quarantine":
+                raise ValueError("text.zwnj and text.ctc_infeasible apply to the realtime family only")
+        for p in self.processors:
+            if model == "realtime" and p.target == "itdb.processors.BackHalf" and "shar" in (p.params.get("formats") or []):
+                raise ValueError("realtime packs are NeMo tarred + flat manifests (formats: [flat, nemo_tar]); SHAR is not emitted")
         if self.processors_to_run is not None:
             if len(self.processors_to_run) != 2 or any(x not in ids for x in self.processors_to_run):
                 raise ValueError("processors_to_run must be [first_id, last_id] of declared processors")

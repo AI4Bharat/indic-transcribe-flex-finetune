@@ -5,10 +5,11 @@ from ..ingest.processor import Ingest
 from ..qa.finalize import Finalize
 from ..qa.processor import QualityGate
 from ..text.processor import ScriptAwareNormalizer
+from ..text.realtime_processor import RealtimeTextNormalizer
 from ..longform.stage import LongformExpand
 from ..flex.stage import FlexValidate
 from ..attest.stage import BackHalf
 
-for _cls in (Ingest, AudioCanonicalizer, LongformExpand, ScriptAwareNormalizer, QualityGate, FlexValidate, Finalize, BackHalf):
+for _cls in (Ingest, AudioCanonicalizer, LongformExpand, ScriptAwareNormalizer, RealtimeTextNormalizer, QualityGate, FlexValidate, Finalize, BackHalf):
     if _cls.name not in PROCESSORS.names():
         PROCESSORS.register(_cls.name, _cls)

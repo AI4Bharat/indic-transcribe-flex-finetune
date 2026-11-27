@@ -60,9 +60,13 @@ class BackHalf(Processor):
         return {**s, "status": "OK" if s["status"] == "PASS" else s["status"], "attestation": s["status"]}
 
     def _run(self, p, out_dir):
-        s = run_backhalf(self.run_dir, out_dir, model=self.recipe.models.tokenizer.model, registry_path=p.registry,
+        model = self.recipe.models.tokenizer.model
+        formats = tuple(p.formats)
+        if model == "realtime" and "formats" not in p.model_fields_set:
+            formats = ("flat", "nemo_tar")   # the realtime family trains from NeMo tarred shards; SHAR is not emitted
+        s = run_backhalf(self.run_dir, out_dir, model=model, registry_path=p.registry,
                          tokenizer_dir=p.tokenizer_dir or self.recipe.models.tokenizer.path, near_dedup=p.near_dedup,
-                         formats=tuple(p.formats), lhotse_readback=p.lhotse_readback, export_profile=p.export_profile,
+                         formats=formats, lhotse_readback=p.lhotse_readback, export_profile=p.export_profile,
                          license_registry=p.license_registry, budgets={**self.recipe.qa.gate_budgets(), **p.budgets} or None, nemo_python=p.nemo_python,
                          split_cfg=SplitConfig(ratios=dict(p.split_ratios)) if p.split_ratios else None, resplit=p.resplit)
         return s

@@ -64,6 +64,13 @@ def _init_worker(target: str, stage_id: str, params: dict, recipe_json: str, run
 
 def _run_chunk(arg):
     idx, items = arg
+    out = _run_chunk_items(idx, items)
+    if mp.current_process().name != "MainProcess":   # pool worker: no later moment exists to end its helper programs
+        _PROC.teardown_worker()
+    return out
+
+
+def _run_chunk_items(idx, items):
     recs, rejs = [], []
     for it in items:
         res: ProcessResult = _PROC.process(it)
@@ -322,6 +329,7 @@ def _execute(proc, spec, recipe, run_dir, todo, work: Path, cdig, workers: int) 
         proc.setup_worker()
         for arg in todo:
             commit(*_run_chunk(arg))
+        proc.teardown_worker()
     else:
         ctx = mp.get_context("fork" if sys.platform.startswith("linux") else "spawn")
         with ctx.Pool(workers, initializer=_init_worker,

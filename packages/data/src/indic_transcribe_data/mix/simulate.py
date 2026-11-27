@@ -71,7 +71,7 @@ def build_mix(rows: list[dict], cfg: MixConfig | None = None) -> dict:
     """Resolved mixing table. ``rows``: canonical rows (all splits ok; filtered to ``cfg.split`` and pass|warn)."""
     cfg = cfg or MixConfig()
     use = [r for r in rows if r["grouping"]["split"] == cfg.split and is_training_eligible(r)]
-    allowed_modes = ("native",) if cfg.model == "core" else ("native", "itn", "romanized")
+    allowed_modes = ("native", "itn", "romanized") if cfg.model == "flex" else ("native",)
     use = [r for r in use if r["output_mode"] in allowed_modes]
     if not use:
         return {"schema": "itdb.mix/v1", "config": _cfg_json(cfg), "buckets": [], "languages": {}, "warnings": ["no rows"]}

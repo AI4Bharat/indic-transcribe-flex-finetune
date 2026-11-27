@@ -99,6 +99,12 @@ def evaluate_invariants(rows, *, model, pack_index=None, readback=None, leakage=
         for mode, tgt in r["text"]["targets"].items():
             reasons = check_target_text(tgt["text"], r["language"]["target_lang"], mode,
                                         code_switch_allowed=True).reasons
+            if model == "realtime":
+                from indic_transcribe_contracts.realtime import check_realtime_text
+                extra = check_realtime_text(tgt["text"], r["language"]["target_lang"]).reasons
+                if set(extra) & {"latin_in_native_target", "symbol_needs_verbalisation", "annotation_markup",
+                                 "punctuation_in_realtime_target", "unexpected_script_run"}:
+                    sm.append(r["example_id"])
             if set(reasons) & {"empty_target", "banned_token", "unexpected_control_chars", "not_nfc"}:
                 tb.append(r["example_id"])
             if "native_residual_digit" in reasons:
@@ -125,8 +131,12 @@ def evaluate_invariants(rows, *, model, pack_index=None, readback=None, leakage=
         if probs:
             ev["tokenizer_zero_unk"] = _ev(None, "tokenizer files do not match the lock; encoding not attempted")
         else:
-            from indic_transcribe_contracts import TokenizerGate
-            gate = TokenizerGate(tokenizer_dir, model)
+            if model == "realtime":
+                from indic_transcribe_contracts import RealtimeTokenizerGate
+                gate = RealtimeTokenizerGate(tokenizer_dir, model)
+            else:
+                from indic_transcribe_contracts import TokenizerGate
+                gate = TokenizerGate(tokenizer_dir, model)
             fails = []
             for r in train:
                 for mode, tgt in r["text"]["targets"].items():
@@ -256,6 +266,28 @@ def front_budget_entries(final_json: dict, min_rows: int = MIN_STRATUM_ROWS) -> 
     return out, thin
 
 
+TRANSLITERATION_DOC = "docs/data/realtime_text.md (section 'Latin words: supply a transliteration')"
+
+
+def survival_messages(survival, judged: bool = True) -> list[str]:
+    """One message per language (and one for all rows pooled) that lost more than the allowed share of its rows to
+    quarantine. ``judged=True``: entries with enough rows to judge (the build FAILS). ``judged=False``: entries with
+    fewer than ``min_rows`` rows (the attestation is UNVERIFIED: too few rows to call it either way)."""
+    out = []
+    if not survival:
+        return out
+    entries = sorted(survival["languages"].items()) + [("all languages pooled", survival["pooled"])]
+    for name, e in entries:
+        if not e["within"] and e["judged"] == judged:
+            top = ", ".join(f"{t['code']} ({t['rows']} rows)" for t in e["top_reasons"][:3]) or "no reason codes recorded"
+            few = "" if judged else f" This is fewer than {survival['min_rows']} rows (text.survival.min_rows), so the build is UNVERIFIED rather than failed."
+            out.append(f"{name}: {e['quarantined']} of {e['rows']} rows ({e['rate']:.0%}) were quarantined, above the limit of "
+                       f"{survival['max_quarantine_fraction']:.0%} (text.survival.max_quarantine_fraction).{few} Top reasons: {top}. "
+                       f"The rows that are left are not representative of this corpus. Fix the transcripts (write numbers in "
+                       f"words) or supply native-script text for the Latin words: see {TRANSLITERATION_DOC}.")
+    return out
+
+
 def audio_content_root(pack_dir) -> str:
     seen = {}
     for o in read_jsonl(Path(pack_dir) / "examples.jsonl"):
@@ -299,6 +331,17 @@ def build_attestation(rows, pack_dir, *, model="flex", readback=None, leakage=No
     if max_tokens_unset:
         false.append("max_tokens_unset")
     export_bad = export_profile == "public" and not (export_check or {}).get("ok", False)
+    survival = (final_json or {}).get("survival") if model == "realtime" else None
+    survival_failures = survival_messages(survival)
+    if model == "realtime" and (final_json or {}).get("normalizer_revision") is None:
+        unknown.append("normalizer_revision")
+    if model == "realtime" and survival is None:
+        unknown.append("survival")   # a realtime front half always records it: without it the gate cannot pass
+    survival_unjudged = survival_messages(survival, judged=False)
+    if survival_failures:
+        false.append("survival_below_threshold")
+    elif survival_unjudged:
+        unknown.append("survival_too_few_rows_to_judge")
     status = "FAIL" if (false or over or export_bad) else ("UNVERIFIED" if unknown else "PASS")
     sh, sh_how = split_hashes(pack_dir, idx)
     hs = [s["health_score"] for s in (sidecars or []) if s.get("health_score") is not None]
@@ -319,12 +362,19 @@ def build_attestation(rows, pack_dir, *, model="flex", readback=None, leakage=No
         att["final_json_sha256"] = final_json_sha256
     if hs:
         att["health_score"] = {"value": round(sum(hs) / len(hs), 3), "advisory_only": True}
+    if model == "realtime":
+        if survival is not None:
+            att["survival"] = survival
+        for k in ("unk_rates", "transliterated_rows", "text_policy", "normalizer_revision", "transliteration_version",
+                  "transliteration_provenance_sha256"):
+            if (final_json or {}).get(k) is not None:
+                att[k] = final_json[k]
     errs = validate("gate_attestation", att)
     if errs:
         raise ValueError(f"attestation does not validate: {errs[:3]}")
     evidence = {"schema": "itdb.attestation-evidence/v1", "status": status, "false": false, "unverified": unknown,
                 "budgets_exceeded": over, "budgets_insufficient_evidence": thin_budgets, "max_tokens": (final_json or {}).get("max_tokens"), "export": {"profile": export_profile, **(export_check or {})},
-                "nemo_readback": nemo_status or "not_run", "invariants": ev, "split_hash_basis": sh_how,
+                "nemo_readback": nemo_status or "not_run", "invariants": ev, "survival_failures": survival_failures, "survival_unjudged": survival_unjudged, "split_hash_basis": sh_how,
                 "note": "UNVERIFIED = insufficient evidence; the data gate does not pass on it"}
     return att, evidence
 

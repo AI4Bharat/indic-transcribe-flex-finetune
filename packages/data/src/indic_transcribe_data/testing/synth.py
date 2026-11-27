@@ -83,6 +83,7 @@ def write_corpus(out: str | Path, n: int = 12, seed: int = 7, model: str = "core
 
 
 def default_recipe_doc(name: str, sources: list, tokenizer_path: str | None, model: str = "core", backhalf: bool = False, **run_over) -> dict:
+    text_stage = "RealtimeTextNormalizer" if model == "realtime" else "ScriptAwareNormalizer"
     doc = {
         "schema_version": "itdb.pipeline/v1",
         "run": {"name": name, "seed": 1729, "chunk_size": 4, **run_over},
@@ -92,12 +93,13 @@ def default_recipe_doc(name: str, sources: list, tokenizer_path: str | None, mod
         "processors": [
             {"id": "ingest", "_target_": "itdb.processors.Ingest"},
             {"id": "audio_canonicalize", "_target_": "itdb.processors.AudioCanonicalizer"},
-            {"id": "text_normalize", "_target_": "itdb.processors.ScriptAwareNormalizer"},
+            {"id": "text_normalize", "_target_": f"itdb.processors.{text_stage}"},
             {"id": "qa_score", "_target_": "itdb.processors.QualityGate"},
             {"id": "finalize", "_target_": "itdb.processors.Finalize"},
         ],
     }
     if backhalf:   # whole pipeline: dedup, split, mix, pack, read-back, report, attestation
         doc["processors"].append({"id": "backhalf", "_target_": "itdb.processors.BackHalf"})
-        doc["text"] = {"max_tokens": 1013}   # decoder max_sequence_length 1024 - 10-token prompt - EOS
+        # core/flex: decoder max_sequence_length 1024 - 10-token prompt - EOS; realtime: the training dataset drops rows above 1000
+        doc["text"] = {"max_tokens": 1000 if model == "realtime" else 1013}
     return doc

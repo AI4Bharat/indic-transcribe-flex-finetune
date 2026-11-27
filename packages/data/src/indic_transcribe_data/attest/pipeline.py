@@ -56,7 +56,7 @@ def _refuse(out: Path, run_dir: Path, message: str, *, rows, sidecars, rejects, 
 def run_backhalf(run_dir, out_dir, *, model=None, registry_path=None, tokenizer_dir=None,
                  dedup_cfg: DedupConfig | None = None, split_cfg: SplitConfig | None = None,
                  mix_cfg: MixConfig | None = None, pack_cfg: PackConfig | None = None, near_dedup=True,
-                 formats=("flat", "nemo_tar", "shar"), lhotse_readback=False, created_at=None,
+                 formats=None, lhotse_readback=False, created_at=None,
                  export_profile="internal", license_registry=None, budgets=None, nemo_python=None,
                  resplit=False) -> dict:
     """``model=None`` -> taken from FINAL.json (a contradicting explicit model is an error). The split registry is only
@@ -72,6 +72,8 @@ def run_backhalf(run_dir, out_dir, *, model=None, registry_path=None, tokenizer_
     run_dir, out = Path(run_dir), Path(out_dir)
     vf = load_verified_final(run_dir, model)
     model = vf["model"]
+    if formats is None:
+        formats = ("flat", "nemo_tar") if model == "realtime" else ("flat", "nemo_tar", "shar")
     final = run_dir / "final"
     out.mkdir(parents=True, exist_ok=True)
     reg_path = Path(registry_path) if registry_path else out / "split_registry.json"
@@ -184,7 +186,7 @@ def run_backhalf(run_dir, out_dir, *, model=None, registry_path=None, tokenizer_
 
     all_rows = keep + quarantine_in + [r for r in dropped]
     build_report(out / "report" / "index.html", all_rows, sidecars=sidecars, rejects=rejects, mix=mix, leakage=leak,
-                 readback=rb, audio_root=run_dir, dataset_hash=idx["dataset_hash"])
+                 readback=rb, audio_root=run_dir, dataset_hash=idx["dataset_hash"], final_json=vf["final"])
     att, ev = build_attestation(keep, pack_dir, model=model, readback=rb, leakage=leak, sidecars=sidecars,
                                 tokenizer_dir=tokenizer_dir, created_at=created_at, budgets=budgets,
                                 final_json=vf["final"], final_json_sha256=vf["final_json_sha256"],
@@ -198,6 +200,11 @@ def run_backhalf(run_dir, out_dir, *, model=None, registry_path=None, tokenizer_
         if resplit and Path(reg_path).exists() and (sp.report.get("registry_note") or "").startswith("resplit"):
             shutil.copyfile(str(reg_path), str(reg_path) + ".replaced")   # the splits that were published before
         shutil.move(str(cand_path), str(reg_path))
+    import sys
+    for msg in ev.get("survival_failures", []):
+        print(f"SURVIVAL GATE: {msg}", file=sys.stderr)
+    for msg in ev.get("survival_unjudged", []):
+        print(f"SURVIVAL GATE (unverified): {msg}", file=sys.stderr)
     return {"status": att["status"], "dataset_hash": att["dataset_hash"], "readback_ok": rb.ok,
             "rows_per_split": {s: per_split.get(s, 0) for s in ("train", "dev", "test")},
             "dedup_warnings": dd.stats.get("near_index_warnings", []),
@@ -208,5 +215,6 @@ def run_backhalf(run_dir, out_dir, *, model=None, registry_path=None, tokenizer_
             + ([f"no dev rows for language(s) {single}: each has a single split group"]
                if (single := [l for l in sp.report["languages_without_dev"]
                               if l not in {n["lang"] for n in sp.report["not_rebalanced"]}]) else []),
+            "survival_failures": ev.get("survival_failures", []),
             "leakage_hard": len(leak.hard), "rows_packed": idx["totals"]["examples"],
             "unverified": ev["unverified"], "false": ev["false"]}

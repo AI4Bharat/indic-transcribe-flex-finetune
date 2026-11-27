@@ -119,6 +119,13 @@ audio{width:100%;max-width:320px;height:32px}code{font-size:.85em;word-break:bre
 <div class="scroll"><table><tr><th>language</th><th>mode</th><th class="n">available h</th><th class="n">effective h</th></tr>
 {% for l, d in mix.languages.items() %}{% for m, v in d.modes.items() %}<tr><td>{{ l }}</td><td>{{ m }}</td><td class="n">{{ '%.3f'|format(v.available_hours) }}</td><td class="n">{{ '%.3f'|format(v.effective_hours) }}</td></tr>{% endfor %}{% endfor %}</table></div>{% endif %}
 
+{% if text_gate %}<h2>Text gate per language</h2>
+<p class="muted">Share of each language's rows that were quarantined (the build fails above {{ '%.0f'|format(text_gate.survival.max_quarantine_fraction * 100) }}% for a language with at least {{ text_gate.survival.min_rows }} rows) and the &lt;unk&gt; rate measured after normalisation. Packed rows always have zero &lt;unk&gt;. Rows packed with a user-supplied transliteration: {{ text_gate.transliterated_rows }}.</p>
+<div class="scroll"><table><tr><th>language</th><th class="n">rows</th><th class="n">quarantined</th><th class="n">share</th><th>gate</th><th class="n">rows with &lt;unk&gt;</th><th class="n">&lt;unk&gt; token rate</th><th>top reasons</th></tr>
+{% for l, s in text_gate.survival.languages.items() %}<tr><td>{{ l }}</td><td class="n">{{ s.rows }}</td><td class="n">{{ s.quarantined }}</td><td class="n">{{ '%.1f'|format(s.rate * 100) }}%</td>
+<td class="{{ 'quarantine' if not s.within else '' }}">{{ ('FAIL' if s.judged else 'over the limit, too few rows to judge: UNVERIFIED') if not s.within else ('ok' if s.judged else 'ok (too few rows to judge)') }}</td>
+<td class="n">{{ text_gate.unk_rates[l].rows_with_unk }}</td><td class="n">{{ '%.4f'|format(text_gate.unk_rates[l].token_rate) }}</td>
+<td>{% for t in s.top_reasons %}<code>{{ t.code }}</code> ({{ t.rows }}) {% endfor %}</td></tr>{% endfor %}</table></div>{% endif %}
 {% if text_fix %}<h2>Rows to fix in the transcript ({{ text_fix_total }})</h2>
 <p class="muted">Quarantined for a text problem and kept out of training. Fix the target in your source and re-run; core/native mode needs numbers written as words.</p>
 <div class="scroll"><table><tr><th>example</th><th>source</th><th>lang/mode</th><th>reasons</th><th>text</th></tr>
@@ -141,7 +148,7 @@ def _rel(report_dir: Path, audio_root: Path, uri: str) -> str:
 
 
 def build_report(out_path, rows, *, sidecars=None, rejects=None, mix=None, leakage=None, readback=None,
-                 audio_root=None, dataset_hash=None, title="indic-transcribe-data QA report",
+                 audio_root=None, dataset_hash=None, final_json=None, title="indic-transcribe-data QA report",
                  max_flagged=100) -> dict:
     """Write the report. ``rows``: canonical + quarantine rows; ``sidecars``: ``read_sidecars`` output."""
     out_path = Path(out_path)
@@ -216,7 +223,10 @@ def build_report(out_path, rows, *, sidecars=None, rejects=None, mix=None, leaka
     flagged_all.sort(key=lambda t: (t[0], t[1]))
     flagged = [f for _, _, f in flagged_all[:max_flagged]]
 
-    from ..text.processor import ROW_TEXT_CODES as TEXT_ROW_CODES
+    from ..text.processor import ROW_TEXT_CODES
+    from ..text.realtime_processor import REALTIME_TEXT_CODES
+    TEXT_ROW_CODES = ROW_TEXT_CODES + tuple(c for c in REALTIME_TEXT_CODES if c not in ROW_TEXT_CODES)
+    text_gate = final_json if final_json and final_json.get("survival") and final_json.get("unk_rates") else None
     fix_all = sorted(((r["example_id"], {"example_id": r["example_id"], "source": r["source"]["source_id"],
                                          "lang": r["language"]["target_lang"], "mode": r["output_mode"],
                                          "codes": [c for c in r["quality"]["reason_codes"] if c in TEXT_ROW_CODES],
@@ -234,6 +244,6 @@ def build_report(out_path, rows, *, sidecars=None, rejects=None, mix=None, leaka
         hist_snr=histogram_svg(snr, bins=20, label="snr"), stats_snr=st(snr),
         hist_clip=histogram_svg(clip, bins=20, label="clipping", log_y=True), stats_clip=st(clip),
         hist_speech=histogram_svg(speech, bins=20, lo=0.0, hi=1.0, label="speech ratio"), stats_speech=st(speech),
-        reasons=reasons, rejects=rej, text_fix=[f for _, f in fix_all[:max_flagged]], text_fix_total=len(fix_all), mix=mix, flagged=flagged, flagged_total=len(flagged_all))
+        reasons=reasons, rejects=rej, text_gate=text_gate, text_fix=[f for _, f in fix_all[:max_flagged]], text_fix_total=len(fix_all), mix=mix, flagged=flagged, flagged_total=len(flagged_all))
     out_path.write_text(page, encoding="utf-8")
     return {"path": str(out_path.name), "bytes": len(page.encode()), "rows": len(rows), "flagged": len(flagged_all)}

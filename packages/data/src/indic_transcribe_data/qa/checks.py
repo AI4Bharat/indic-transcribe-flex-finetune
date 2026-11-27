@@ -115,9 +115,12 @@ def run_qa(rec: dict, pcm: np.ndarray, q: QACfg, vad_backend: str, vad_aggr: int
         if c in rec["quality"]["reason_codes"]:
             col.add("text.source_digits", "T0", "review", None, None, c, rec.get("notes", {}).get(c))
     from ..text.processor import ROW_TEXT_CODES
-    for c in ROW_TEXT_CODES:   # row-level text hard-fails quarantined by the default policy: record code + detail in the sidecar
+    from ..text.realtime_processor import REALTIME_TEXT_CODES
+    for c in ROW_TEXT_CODES + tuple(x for x in REALTIME_TEXT_CODES if x not in ROW_TEXT_CODES):   # row-level text hard-fails quarantined by the default policy: record code + detail in the sidecar
         if c in rec["quality"]["reason_codes"]:
             col.add(f"text.{c}", "T0", "fail", None, None, c, rec.get("notes", {}).get(c) or "row quarantined for a text problem")
+    if "ctc_infeasible_warn" in rec["quality"]["reason_codes"]:
+        col.add("text.ctc_infeasible_warn", "T0", "warn", None, None, "ctc_infeasible_warn", rec.get("notes", {}).get("ctc_infeasible_warn"))
     if tm.get("join_blocked"):   # ZWJ/ZWNJ the tokenizer cannot encode: row quarantined, text untouched
         from ..text.processor import JOIN_QUARANTINE_CODE
         col.add("text.join_controls", "T0", "fail", tm.get("join_controls"), 0.0, JOIN_QUARANTINE_CODE,

@@ -107,12 +107,68 @@ def _bucket_flags(rec: dict) -> set[str]:
     return out
 
 
+def _survival_entry(rows: int, quarantined: int, codes: dict, sv) -> dict:
+    """`within` is the plain comparison with the threshold; `judged` says whether there were enough rows for it to FAIL the
+    build. Unjudged and not within -> the attestation is UNVERIFIED (attest/gate.py)."""
+    rate = quarantined / rows if rows else 0.0
+    top = sorted(codes.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    return {"rows": rows, "quarantined": quarantined, "rate": rate, "judged": rows >= sv.min_rows,
+            "within": rate <= sv.max_quarantine_fraction, "top_reasons": [{"code": c, "rows": n} for c, n in top]}
+
+
+def text_gate_summary(records, recipe) -> dict:
+    """Realtime: per-language <unk> rates of the text gate (measured after normalisation on every row that reached the text
+    stage), the survival table (share of each language's rows that ended in quarantine, with the top reason codes) and the
+    number of packed-eligible rows whose target is a user-supplied transliteration."""
+    sv = recipe.text.survival
+    per: dict[str, dict] = {}
+    translit = zw_deleted = ctc_warned = 0
+    for rec in records:
+        zw_deleted += 1 if any(o.get("rule") == "zwnj_deleted" for o in (rec.get("edit_trace") or {}).get("ops", [])) else 0
+        ctc_warned += 1 if "ctc_infeasible_warn" in rec["quality"]["reason_codes"] else 0
+        p = per.setdefault(rec["lang"], {"rows": 0, "rows_with_unk": 0, "tokens": 0, "unk_tokens": 0, "quarantined": 0, "codes": {}})
+        tm = rec.get("text_metrics", {})
+        p["rows"] += 1
+        p["rows_with_unk"] += 1 if tm.get("n_unk", 0) else 0
+        p["tokens"] += tm.get("n_tokens", 0)
+        p["unk_tokens"] += tm.get("n_unk", 0)
+        dec = rec["quality"]["decision"]
+        translit += 1 if rec.get("text_origin") and dec in ("pass", "warn") else 0
+        if dec in ("quarantine", "fail"):
+            p["quarantined"] += 1
+            for c in rec["quality"]["reason_codes"]:
+                if REASON_CODES[c]["severity"] in ("quarantine", "hard_fail"):
+                    p["codes"][c] = p["codes"].get(c, 0) + 1
+    unk, langs = {}, {}
+    for lang in sorted(per):
+        p = per[lang]
+        unk[lang] = {"rows": p["rows"], "rows_with_unk": p["rows_with_unk"], "row_rate": round(p["rows_with_unk"] / p["rows"], 6),
+                     "tokens": p["tokens"], "unk_tokens": p["unk_tokens"],
+                     "token_rate": round(p["unk_tokens"] / p["tokens"], 6) if p["tokens"] else 0.0}
+        langs[lang] = _survival_entry(p["rows"], p["quarantined"], p["codes"], sv)
+    pooled_codes: dict[str, int] = {}
+    for p in per.values():
+        for c, n in p["codes"].items():
+            pooled_codes[c] = pooled_codes.get(c, 0) + n
+    pooled = _survival_entry(sum(p["rows"] for p in per.values()), sum(p["quarantined"] for p in per.values()), pooled_codes, sv)
+    from ..text.realtime import REALTIME_NORMALIZER_REVISION
+    from ..text.translit import command_provenance_digest
+    cmd = recipe.text.transliteration.command
+    return {"unk_rates": unk, "transliterated_rows": translit, "normalizer_revision": REALTIME_NORMALIZER_REVISION,
+            "transliteration_version": recipe.text.transliteration.version or "",
+            "transliteration_provenance_sha256": command_provenance_digest(cmd) if cmd else "",
+            "text_policy": {"zwnj": recipe.text.zwnj, "ctc_infeasible": recipe.text.ctc_infeasible,
+                            "zwnj_deleted_rows": zw_deleted, "ctc_infeasible_warned_rows": ctc_warned},
+            "survival": {"max_quarantine_fraction": sv.max_quarantine_fraction, "min_rows": sv.min_rows, "languages": langs,
+                         "pooled": pooled}}
+
+
 class Finalize(Processor):
     name = "itdb.processors.Finalize"
     kind = "reduce"
     version = "2"   # 2: predither_pcm_sha256 column; budget_exceeded fields; code revision from build
     Params = NoParams
-    config_sections = ("qa",)
+    config_sections = ("qa", "text")   # text.survival / text.max_tokens are written into FINAL.json
     output_dir = "final"
 
     def asset_digests(self):
@@ -173,7 +229,9 @@ class Finalize(Processor):
             s = strata.setdefault(stratum, {"rows": 0, "hits": {}, "health": 0.0})
             s["rows"] += 1
             s["health"] += rec["qa"]["health_score"]
-            for b in _bucket_flags(rec):
+            # realtime: a quarantined row is out of the dataset and is governed by the survival gate (text.survival); counting its
+            # script-purity flag against a warning budget too would fail a corpus with a few percent of Latin rows twice over
+            for b in (() if model == "realtime" and dec in ("quarantine", "fail") else _bucket_flags(rec)):
                 s["hits"][b] = s["hits"].get(b, 0) + 1
         rejects = [r for st in sorted(rejects_by_stage) for r in rejects_by_stage[st]]
         rejects.sort(key=lambda r: (r["item_id"], r["stage"], r["reason_code"], r["detail"]))
@@ -194,6 +252,7 @@ class Finalize(Processor):
                 if entry[b]["exceeded"]:
                     exceedances.append({"stratum": k, "check": b, "rows": s["rows"], "flagged": entry[b]["flagged"],
                                         "fraction": entry[b]["fraction"], "budget": entry[b]["budget"]})
+        text_gate = text_gate_summary(records, recipe) if model == "realtime" else {}
         hard = [r for r in rejects if r["severity"] == "hard_fail"]
         qcodes: dict[str, int] = {}
         for r in quar:
@@ -213,7 +272,7 @@ class Finalize(Processor):
                  "max_tokens": recipe.text.max_tokens, "max_tokens_unset": recipe.text.max_tokens is None,
                  "budget_exceeded": bool(exceedances), "budget_exceedances": exceedances,
                  "stage_fingerprint": stage_fp, "quarantine_reason_counts": dict(sorted(qcodes.items())),
-                 "warning_budgets": budgets,
+                 "warning_budgets": budgets, **text_gate,
                  "health": {"mean": round(sum(s["health"] for s in strata.values()) / n_all, 2) if n_all else None,
                             "advisory_only": True, "display_reference": recipe.qa.health_display_reference}}
         atomic_write_text(out_dir / "FINAL.json", json.dumps(final, sort_keys=True, indent=1, ensure_ascii=False))

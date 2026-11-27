@@ -17,7 +17,7 @@ class BackHalfRefused(FinalError):
 
 
 def load_verified_final(run_dir, model: str | None = None) -> dict:
-    """Returns ``{"final": FINAL.json, "model": core|flex, "final_json_sha256": ...}``.
+    """Returns ``{"final": FINAL.json, "model": core|flex|realtime, "final_json_sha256": ...}``.
 
     Requires ``status == OK``; every file listed in ``FINAL.json["files"]`` must exist with the recorded SHA-256; the model is
     taken from ``FINAL.json["tokenizer"]["model"]`` and an explicit ``model`` that disagrees is an error."""
@@ -32,7 +32,7 @@ def load_verified_final(run_dir, model: str | None = None) -> dict:
     if bad or not fj.get("files"):
         raise FinalError(f"final/ files do not match FINAL.json hashes (or none recorded): {bad[:5]}")
     recorded = (fj.get("tokenizer") or {}).get("model")
-    if recorded not in ("core", "flex"):
+    if recorded not in ("core", "flex", "realtime"):
         raise FinalError("FINAL.json records no tokenizer model")
     if model is not None and model != recorded:
         raise FinalError(f"--model {model} contradicts the front half's tokenizer model {recorded!r}")

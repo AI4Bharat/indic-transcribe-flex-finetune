@@ -20,6 +20,7 @@ DEFAULTS = {
     "speaker": ("speaker_id", "speaker", "client_id"),
     "document": ("document_id", "doc_id"),
     "duration": ("duration",),
+    "transliterated": ("text_native", "text_transliterated"),   # realtime: transcript with Latin words in native script
 }
 
 
@@ -45,7 +46,7 @@ def _normalise_row(row: dict, cfg: SourceCfg) -> dict:
             out["duration"] = float(out["duration"])
         except (TypeError, ValueError):
             out["duration"] = None
-    for k in ("id", "audio", "text", "speaker", "document", "lang", "mode"):
+    for k in ("id", "audio", "text", "speaker", "document", "lang", "mode", "transliterated"):
         if out[k] is not None and not isinstance(out[k], str):
             out[k] = str(out[k])
     return out

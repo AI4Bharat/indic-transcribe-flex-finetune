@@ -73,6 +73,9 @@ class Processor:
     def setup_worker(self) -> None:  # called once per worker process
         pass
 
+    def teardown_worker(self) -> None:  # called when a worker has processed its last item (may raise to fail the stage)
+        pass
+
     def source_items(self) -> tuple[list[dict], list[Reject]]:
         raise NotImplementedError
 
