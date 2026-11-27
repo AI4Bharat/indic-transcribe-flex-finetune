@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from indic_transcribe_contracts.testing.requires import skip_or_fail
+
 import synth
 from indic_transcribe_contracts.tokenizer_lock import find_assets_dir
 from indic_transcribe_contracts import validate
@@ -78,7 +80,7 @@ def test_append_run_keeps_existing_splits(corpus, tmp_path):
     o1 = tmp_path / "o1"
     tk = find_assets_dir("flex")
     if tk is None:
-        pytest.skip("flex tokenizer not found: the registry is committed only on a PASS attestation")
+        skip_or_fail("flex tokenizer not found: the registry is committed only on a PASS attestation")
     kw = dict(split_cfg=cfg, registry_path=reg, tokenizer_dir=tk, formats=("flat", "shar"))   # PASS needs a tokenizer; NeMo tar excluded
     r1 = run_backhalf(run1, o1, **kw)
     assert r1["status"] == "PASS" and reg.exists()

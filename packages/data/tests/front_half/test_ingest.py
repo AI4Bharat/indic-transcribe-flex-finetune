@@ -90,11 +90,12 @@ def test_flex_modes_user_supplied_targets(tmp_path, flex_dir):
 def test_example_recipes_validate(monkeypatch, tmp_path):
     from indic_transcribe_contracts import hub
     monkeypatch.setattr(hub, "tokenizer_dir_for", lambda fam, **k: tmp_path)    # recipes say `tokenizer: <family>`: no network here
-    names = [n for n in ("short_clips_core.yaml", "short_clips_flex.yaml") if (REPO / "recipes" / n).exists()]   # single-model repos ship one
-    assert names
-    for name in names:
-        r = load_recipe(REPO / "recipes" / name)
-        assert r.processors[0].target == "itdb.processors.Ingest"
+    # every short-clip recipe the repository ships (the repository ships all families, a generated repo ships its own)
+    paths = sorted((REPO / "recipes").glob("short_clips_*.yaml"))
+    assert paths
+    for path in paths:
+        r = load_recipe(path)
+        assert r.processors[0].target == "itdb.processors.Ingest", path.name
 
 
 def test_synthetic_corpus_generator_end_to_end(tmp_path, tok_dir):

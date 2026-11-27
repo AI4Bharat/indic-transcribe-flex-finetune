@@ -6,6 +6,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+
+from indic_transcribe_contracts.testing.requires import skip_or_fail
 import yaml
 
 from indic_transcribe_contracts.tokenizer_lock import find_assets_dir
@@ -17,7 +19,7 @@ from indic_transcribe_data.testing.synth import default_recipe_doc, synth_speech
 def tok_dir():
     d = find_assets_dir("core")
     if d is None:
-        pytest.skip("released tokenizer files not found (set INDIC_TRANSCRIBE_TOKENIZER_DIR)")
+        skip_or_fail("released tokenizer files not found (set INDIC_TRANSCRIBE_TOKENIZER_DIR)")
     return str(d)
 
 
@@ -25,7 +27,7 @@ def tok_dir():
 def flex_dir():
     d = find_assets_dir("flex")
     if d is None:
-        pytest.skip("released flex tokenizer files not found")
+        skip_or_fail("released flex tokenizer files not found")
     return str(d)
 
 

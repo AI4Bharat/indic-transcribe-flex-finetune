@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 import pyarrow.parquet as pq
 import pytest
+
+from indic_transcribe_contracts.testing.requires import skip_or_fail
 import soundfile as sf
 import yaml
 
@@ -23,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "longform"))
 def tok():
     d = find_assets_dir("core")
     if d is None:
-        pytest.skip("released tokenizer files not found (set INDIC_TRANSCRIBE_TOKENIZER_DIR)")
+        skip_or_fail("released tokenizer files not found (set INDIC_TRANSCRIBE_TOKENIZER_DIR)")
     return d
 
 
@@ -31,7 +33,7 @@ def tok():
 def flex_tok():
     d = find_assets_dir("flex")
     if d is None:
-        pytest.skip("released flex tokenizer files not found")
+        skip_or_fail("released flex tokenizer files not found")
     return d
 
 

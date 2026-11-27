@@ -4,6 +4,8 @@ import shutil
 
 import pytest
 
+from indic_transcribe_contracts.testing.requires import skip_or_fail
+
 import synth
 from indic_transcribe_contracts.tokenizer_lock import find_assets_dir
 from indic_transcribe_data.attest import verify_attestation
@@ -19,7 +21,7 @@ CFG = SplitConfig(ratios={"train": .6, "dev": .2, "test": .2})
 def tk():
     d = find_assets_dir("flex")
     if d is None:
-        pytest.skip("flex tokenizer not found")
+        skip_or_fail("flex tokenizer not found")
     return d
 
 
