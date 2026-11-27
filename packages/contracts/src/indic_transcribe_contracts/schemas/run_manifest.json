@@ -13,7 +13,7 @@
       "const": "itcontracts/1.0"
     },
     "contracts_dependency": {
-      "const": "indic-transcribe-contracts==1.0.3"
+      "const": "indic-transcribe-contracts==1.0.4"
     },
     "contracts_sha256": {
       "type": "string",
@@ -34,7 +34,8 @@
         "family": {
           "enum": [
             "core",
-            "flex"
+            "flex",
+            "realtime"
           ]
         },
         "revision": {
@@ -181,7 +182,10 @@
         "adapter_linear",
         "decoder_only",
         "encoder_frozen",
-        "full_ft"
+        "full_ft",
+        "adapter_lang_gated",
+        "heads_only",
+        "encoder_top_n"
       ]
     },
     "recipe_status": {

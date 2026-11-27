@@ -36,8 +36,21 @@ MODES: dict[str, Mode] = {
 }
 MODE_NAMES: tuple[str, ...] = tuple(MODES)
 
-# core = native only; flex = all three (exclusive).
-MODEL_MODES: dict[str, tuple[str, ...]] = {"core": ("native",), "flex": ("native", "itn", "romanized")}
+# core = native only; flex = all three (exclusive); realtime = native only (ASR-only, no ITN / romanized modes).
+MODEL_MODES: dict[str, tuple[str, ...]] = {"core": ("native",), "flex": ("native", "itn", "romanized"),
+                                           "realtime": ("native",)}
+# Fine-tuning regimes each family accepts in a run manifest. THE one place to extend: add the name to the family's tuple,
+# then run `itcontracts build-schemas && itcontracts build-lock` (the schema enum and the validator both read this table).
+MODEL_REGIMES: dict[str, tuple[str, ...]] = {
+    "core": ("adapter_linear", "decoder_only", "encoder_frozen", "full_ft"),
+    "flex": ("adapter_linear", "decoder_only", "encoder_frozen", "full_ft"),
+    "realtime": ("adapter_lang_gated", "adapter_linear", "full_ft", "heads_only", "encoder_top_n"),
+}
+ALL_REGIMES: tuple[str, ...] = tuple(dict.fromkeys(r for regs in MODEL_REGIMES.values() for r in regs))
+
+# Models whose language/mode is selected by the 10-token text prompt below. The realtime model has no prompt tokens:
+# its language is a one-hot prompt index (see ``realtime.PROMPT_INDEX``).
+PROMPT_TOKEN_MODELS: tuple[str, ...] = ("core", "flex")
 
 # Documentation/search alias only; never valid as stored data.
 DOC_ALIASES: dict[str, str] = {"mixed_itn": "itn", "mixed": "itn", "mixed-script": "itn"}
@@ -92,6 +105,8 @@ def modes_for(model: str) -> tuple[str, ...]:
 
 def prompt_tokens(lang: str, mode: str, model: str = "flex") -> tuple[str, ...]:
     """The ten prompt token strings for (lang, mode) on ``model``."""
+    if model in MODELS and model not in PROMPT_TOKEN_MODELS:
+        raise ValueError(f"{model} has no prompt tokens (its language is a prompt index, see realtime.PROMPT_INDEX)")
     if not is_supported(lang, model):
         raise ValueError(f"language {lang!r} is not supported by {model}")
     if mode not in modes_for(model):

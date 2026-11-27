@@ -9,7 +9,7 @@ dependencies with a recorded licence are used; the weak-copyleft items are dynam
 
 | Package | Version | Licence | Used for | Notes |
 |---|---|---|---|---|
-| `indic-transcribe-contracts` | 1.0.3 | repo licence (Apache-2.0) | schemas, registries, tokenizer gate | same repository (`packages/contracts`) |
+| `indic-transcribe-contracts` | 1.0.4 | repo licence (Apache-2.0) | schemas, registries, tokenizer gate | same repository (`packages/contracts`) |
 | `numpy` | 2.5.5 | BSD-3-Clause (bundled: 0BSD, MIT, Zlib, CC0-1.0) | all signal maths | |
 | `scipy` | 1.18.1 | BSD-3-Clause | Welch PSD (`scipy.signal.welch`) | |
 | `pyarrow` | 26.0.1 | Apache-2.0 | deterministic Parquet IO | |

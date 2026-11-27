@@ -16,8 +16,8 @@ ROW_SCHEMAS = [n for n in GOLDEN]
 
 
 def test_schema_files_exist_and_are_current():
-    assert set(SCHEMA_NAMES) == {"canonical_manifest_row", "nemo_manifest_row", "qa_sidecar", "reason_codes",
-                                 "gate_attestation", "run_manifest", "license_registry"}
+    assert set(SCHEMA_NAMES) == {"canonical_manifest_row", "nemo_manifest_row", "realtime_manifest_row", "qa_sidecar",
+                                 "reason_codes", "gate_attestation", "run_manifest", "license_registry"}
     for n in SCHEMA_NAMES:
         assert schema_path(n).read_text(encoding="utf-8") == render(n), f"{n}.json is stale; run itcontracts build-schemas"
 
@@ -54,7 +54,8 @@ def test_examples_dir_matches_generator_and_validates():
     for fname, doc in example_documents().items():
         on_disk = json.loads((d / fname).read_text(encoding="utf-8"))
         assert on_disk == json.loads(json.dumps(doc))
-        kind = next(k for pre, k in (("nemo_row", "nemo_manifest_row"), ("canonical_row", "canonical_manifest_row"),
+        kind = next(k for pre, k in (("nemo_row", "nemo_manifest_row"), ("realtime_row", "realtime_manifest_row"),
+                                     ("canonical_row", "canonical_manifest_row"),
                                      ("qa_sidecar", "qa_sidecar"), ("gate_attestation", "gate_attestation"),
                                      ("run_manifest", "run_manifest"), ("license_registry", "license_registry"))
                     if fname.startswith(pre))

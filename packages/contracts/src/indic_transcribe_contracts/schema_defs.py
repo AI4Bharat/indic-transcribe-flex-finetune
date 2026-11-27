@@ -8,13 +8,15 @@ values, never remove or tighten anything. Within 1.0 unknown properties are erro
 from __future__ import annotations
 
 from . import policy
-from .languages import FLEX_LANGUAGES
+from .languages import FLEX_LANGUAGES, MODELS
+from .modes import ALL_REGIMES
 from .modes import MODE_NAMES
 from .reason_codes import REASON_CODE_ENUM
 from .scripts import SCRIPTS
 from .version import (
     ATTESTATION_SCHEMA_VERSION, CANONICAL_SCHEMA_VERSION, CONTRACT_VERSION, CONTRACTS_DEPENDENCY,
-    LICENSE_REGISTRY_SCHEMA_VERSION, NEMO_SCHEMA_VERSION, QA_SCHEMA_VERSION, RUN_MANIFEST_SCHEMA_VERSION,
+    LICENSE_REGISTRY_SCHEMA_VERSION, NEMO_SCHEMA_VERSION, QA_SCHEMA_VERSION, REALTIME_SCHEMA_VERSION,
+    RUN_MANIFEST_SCHEMA_VERSION,
 )
 
 DRAFT = "https://json-schema.org/draft/2020-12/schema"
@@ -94,6 +96,34 @@ def nemo_row() -> dict:
     body["not"] = {"properties": {"itn": {"const": "true"}, "romanized": {"const": "true"}},
                    "required": ["itn", "romanized"]}
     return _wrap("nemo-manifest-row", NEMO_SCHEMA_VERSION, "NeMo AED training manifest row", body)
+
+
+# ----------------------------------------------------------------------- realtime
+def _survival_entry() -> dict:
+    """rows / quarantined of one language (or of all rows pooled). ``within``: rate <= threshold. ``judged``: rows >= min_rows."""
+    return obj({"rows": {"type": "integer", "minimum": 0}, "quarantined": {"type": "integer", "minimum": 0},
+                "rate": PROB, "judged": {"type": "boolean"}, "within": {"type": "boolean"},
+                "top_reasons": {"type": "array", "items": obj({"code": REASON, "rows": {"type": "integer", "minimum": 1}})}})
+
+
+def realtime_row() -> dict:
+    """Training row of the realtime family (added in 1.0.4). The fields NeMo reads are ``audio_filepath``, ``duration``,
+    ``text`` and ``target_lang`` (tokenizer key and prompt key); ``lang`` and ``source_lang`` mirror it as in the
+    released model's own training manifests. There are no ``itn`` / ``romanized`` / ``pnc`` fields: the model has one
+    output mode."""
+    props = {
+        "id": ID,
+        "schema_version": {"const": REALTIME_SCHEMA_VERSION},
+        "audio_filepath": SAFE_REL_PATH,
+        "duration": {"type": "number", "minimum": policy.DURATION["structural_min_sec"],
+                     "maximum": policy.DURATION["absolute_max_sec"]},
+        "text": NONEMPTY,
+        "lang": LANG, "source_lang": LANG, "target_lang": LANG,
+        "taskname": {"const": "asr"},
+        "shard_id": {"anyOf": [ID, {"type": "integer", "minimum": 0}]}, "segment_id": ID, "provenance_ref": NONEMPTY,
+    }
+    return _wrap("realtime-manifest-row", REALTIME_SCHEMA_VERSION, "NeMo realtime (prompt-index RNNT/CTC) training manifest row",
+                 obj(props))
 
 
 # ---------------------------------------------------------------------- canonical
@@ -215,7 +245,7 @@ def gate_attestation() -> dict:
         "schema_version": {"const": ATTESTATION_SCHEMA_VERSION},
         "contract_version": {"const": CONTRACT_VERSION},
         "status": {"enum": ["PASS", "FAIL", "UNVERIFIED"]},
-        "model_family": {"enum": ["core", "flex"]},
+        "model_family": {"enum": list(MODELS)},   # 1.0.4: + realtime
         "dataset_hash": SHA256,
         "split_manifest_hashes": {"type": "object", "minProperties": 1,
                                   "propertyNames": {"enum": ["train", "dev", "test"]},
@@ -235,8 +265,33 @@ def gate_attestation() -> dict:
         # added in 1.0.2 (additive, optional): bind the attestation to the exact packed bytes and the export policy
         "pack_index_sha256": SHA256, "artifact_closure_sha256": SHA256, "final_json_sha256": SHA256,
         "export_profile": {"enum": ["internal", "public"]},
+        # added in 1.0.4 (additive, optional): per-language <unk> rates of the text gate, measured after normalisation on
+        # every row that reached the text stage (packed rows always have zero <unk>: invariant tokenizer_zero_unk)
+        "unk_rates": {"type": "object", "propertyNames": {"enum": list(FLEX_LANGUAGES)}, "additionalProperties": obj({
+            "rows": {"type": "integer", "minimum": 0}, "rows_with_unk": {"type": "integer", "minimum": 0},
+            "row_rate": PROB, "tokens": {"type": "integer", "minimum": 0},
+            "unk_tokens": {"type": "integer", "minimum": 0}, "token_rate": PROB})},
+        # added in 1.0.4: survival gate. A language that loses more than ``max_quarantine_fraction`` of its rows to
+        # quarantine is not representative of the corpus any more (``within`` false -> the attestation cannot be PASS).
+        # Languages with fewer than ``min_rows`` rows are recorded but not judged (``judged`` false).
+        "survival": obj({
+            "max_quarantine_fraction": PROB, "min_rows": {"type": "integer", "minimum": 1},
+            "languages": {"type": "object", "propertyNames": {"enum": list(FLEX_LANGUAGES)}, "additionalProperties": _survival_entry()},
+            "pooled": _survival_entry()}),
+        # added in 1.0.4 (realtime): revision of the text-normaliser rules the targets were made with; the user's own label
+        # for their transliteration command (``text.transliteration.version``, "" when none was configured); and a
+        # PROVENANCE digest of that command (argv plus the files named in it, "" when none). The digest is recorded, not
+        # verified: it does not change when a module, a program on PATH or a model file the command loads changes.
+        "normalizer_revision": NONEMPTY, "transliteration_version": {"type": "string"},
+        "transliteration_provenance_sha256": {"type": "string", "pattern": "^([0-9a-f]{64})?$"},
+        # added in 1.0.4: opt-in text switches of the realtime text stage and how many rows each one touched
+        "text_policy": obj({"zwnj": {"enum": ["quarantine", "delete"]}, "ctc_infeasible": {"enum": ["quarantine", "warn"]},
+                            "zwnj_deleted_rows": {"type": "integer", "minimum": 0},
+                            "ctc_infeasible_warned_rows": {"type": "integer", "minimum": 0}}),
+        # added in 1.0.4: rows whose target is a user-supplied transliteration of Latin words (text origin, not model output)
+        "transliterated_rows": {"type": "integer", "minimum": 0},
     }
-    req = [k for k in props if k not in ("health_score", "pack_index_sha256", "artifact_closure_sha256", "final_json_sha256", "export_profile")]
+    req = [k for k in props if k not in ("health_score", "pack_index_sha256", "artifact_closure_sha256", "final_json_sha256", "export_profile", "unk_rates", "survival", "transliterated_rows", "text_policy", "normalizer_revision", "transliteration_version", "transliteration_provenance_sha256")]
     return _wrap("gate-attestation", ATTESTATION_SCHEMA_VERSION, "Data gate attestation", obj(props, req))
 
 
@@ -248,7 +303,7 @@ RUNTIME_FIELDS = ("nemo", "python", "torch", "cuda", "cudnn", "lightning", "lhot
 def run_manifest() -> dict:
     runtime = obj({k: NONEMPTY for k in RUNTIME_FIELDS} | {"allow_untested": {"const": False}})
     model = obj({
-        "family": {"enum": ["core", "flex"]},
+        "family": {"enum": list(MODELS)},   # 1.0.4: + realtime
         "revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
         "nemo_sha256": SHA256, "tokenizer_hash": SHA256, "prompt_schema_hash": SHA256,
     })
@@ -265,7 +320,7 @@ def run_manifest() -> dict:
         "contracts_sha256": SHA256,
         "run_id": ID, "created_at": DATETIME,
         "model": model, "runtime": runtime, "data": data,
-        "regime": {"enum": ["adapter_linear", "decoder_only", "encoder_frozen", "full_ft"]},
+        "regime": {"enum": list(ALL_REGIMES)},   # per-family lists: modes.MODEL_REGIMES (1.0.4: + realtime regimes)
         "recipe_status": {"const": "starting_default"},
         "output_modes": {"type": "array", "items": MODE, "uniqueItems": True, "minItems": 1},
         "flex_modes_unverified": {"type": "boolean"},
@@ -299,6 +354,7 @@ def license_registry() -> dict:
 SCHEMA_BUILDERS = {
     "canonical_manifest_row": canonical_row,
     "nemo_manifest_row": nemo_row,
+    "realtime_manifest_row": realtime_row,
     "qa_sidecar": qa_sidecar,
     "reason_codes": reason_code_enum,
     "gate_attestation": gate_attestation,

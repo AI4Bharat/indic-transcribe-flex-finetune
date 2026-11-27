@@ -8,7 +8,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 
 from . import policy
 from .languages import LANGUAGES, MODEL_LANGUAGES, MODELS
-from .modes import MODEL_MODES, mode_from_nemo_flags
+from .modes import MODEL_MODES, mode_from_nemo_flags, MODEL_REGIMES
 from .reason_codes import severity
 from .schemas import load_schema
 from .text_checks import check_target_text
@@ -64,9 +64,36 @@ def _check_model(model: str | None, lang: str, mode: str, errs: list[str]) -> No
 
 
 # --------------------------------------------------------------------- NeMo row
+def _target_text(model: str | None, text: str, lang: str, mode: str, **kw):
+    """Contract text check for one target: the realtime family has its own, stricter rule set."""
+    if model == "realtime" and mode == "native" and lang in MODEL_LANGUAGES["realtime"]:
+        from .realtime import check_realtime_text
+        return check_realtime_text(text, lang)
+    return check_target_text(text, lang, mode, **kw)
+
+
+def validate_realtime_row(row, model: str | None = "realtime") -> list[str]:
+    """Errors for one realtime training manifest row ([] = valid): schema, equal language fields, text contract."""
+    errs = schema_errors("realtime_manifest_row", row)
+    if errs:
+        return errs
+    if model not in (None, "realtime"):
+        return [f"a realtime manifest row cannot be used with model {model!r} [language_unsupported_for_model]"]
+    if not (row["lang"] == row["source_lang"] == row["target_lang"]):
+        errs.append("lang, source_lang and target_lang must be equal for ASR [lang_mismatch]")
+        return errs
+    for r in _target_text("realtime", row["text"], row["target_lang"], "native").reasons:
+        if severity(r) in ("hard_fail", "quarantine"):   # a training manifest holds only rows that survived the text gate
+            errs.append(f"text: {r}")
+    return errs
+
+
 def validate_nemo_row(row, model: str | None = None) -> list[str]:
     """Errors for one NeMo AED manifest row ([] = valid). With ``model`` the
-    language and mode must also be supported by that released model."""
+    language and mode must also be supported by that released model. ``model="realtime"`` validates the row as a
+    realtime row instead (``validate_realtime_row``): the realtime family has its own row schema."""
+    if model == "realtime":
+        return validate_realtime_row(row)
     errs = schema_errors("nemo_manifest_row", row)
     if errs:
         return errs
@@ -117,7 +144,7 @@ def validate_canonical_row(row, model: str | None = None) -> list[str]:
         errs.append(f"text.targets lacks the {mode!r} target selected by output_mode")
     derived: set[str] = set()
     for tmode, tgt in txt["targets"].items():
-        for r in check_target_text(tgt["text"], lang.code, tmode).reasons:
+        for r in _target_text(model, tgt["text"], lang.code, tmode).reasons:
             derived.add(r)
     codes = set(q["reason_codes"])
     if q["decision"] in ("pass", "warn") and any(severity(c) in ("hard_fail", "quarantine") for c in codes):
@@ -190,6 +217,40 @@ def validate_attestation(doc) -> list[str]:
         over = [k for k, v in doc["warning_budgets"].items() if not v["within"]]
         if over:
             errs.append(f"status PASS but warning budgets exceeded: {over}")
+    if doc["model_family"] == "realtime":
+        from .realtime import NORMALIZER_REVISION
+        rev = doc.get("normalizer_revision")
+        if rev is None and doc["status"] == "PASS":
+            errs.append("status PASS for the realtime family requires normalizer_revision")
+        elif rev is not None and rev != NORMALIZER_REVISION:
+            errs.append(f"normalizer_revision {rev!r} is not the current {NORMALIZER_REVISION!r}: the text-normaliser rules "
+                        "changed since this dataset was built; rebuild it")
+        if doc.get("transliteration_provenance_sha256") and not doc.get("transliteration_version"):
+            errs.append("a transliteration command was used (transliteration_provenance_sha256) but transliteration_version "
+                        "is missing: the attestation does not say which transliterator made the targets")
+    sv = doc.get("survival")
+    if doc["model_family"] == "realtime" and doc["status"] == "PASS" and not sv:
+        errs.append("status PASS for the realtime family requires the survival record [survival_below_threshold]")
+    if sv:
+        # `within` is the plain comparison with the threshold. `judged` says whether there were enough rows (min_rows) for
+        # the comparison to FAIL the build; an unjudged entry above the threshold still forbids PASS (-> UNVERIFIED).
+        entries = [(f"language {k!r}", e) for k, e in sv["languages"].items()] + [("all languages pooled", sv["pooled"])]
+        for name, e in entries:
+            if e["quarantined"] > e["rows"]:
+                errs.append(f"survival {name}: quarantined exceeds rows")
+                continue
+            rate = e["quarantined"] / e["rows"] if e["rows"] else 0.0
+            if abs(rate - e["rate"]) > 1e-6 or e["judged"] != (e["rows"] >= sv["min_rows"]) \
+                    or e["within"] != (rate <= sv["max_quarantine_fraction"]):
+                errs.append(f"survival {name}: rate/judged/within disagree with rows, quarantined and the threshold")
+            elif doc["status"] == "PASS" and not e["within"]:
+                errs.append(f"status PASS but {name} lost {rate:.0%} of the rows to quarantine "
+                            f"(limit {sv['max_quarantine_fraction']:.0%}; {'judged' if e['judged'] else 'too few rows to judge: UNVERIFIED at best'}) "
+                            "[survival_below_threshold]")
+        p = sv["pooled"]
+        if (p["rows"], p["quarantined"]) != (sum(e["rows"] for e in sv["languages"].values()),
+                                             sum(e["quarantined"] for e in sv["languages"].values())):
+            errs.append("survival pooled: rows/quarantined are not the sums over the languages")
     for k, v in doc["warning_budgets"].items():
         if v["within"] != (v["observed"] <= v["budget"]):
             errs.append(f"warning budget {k!r}: 'within' disagrees with observed/budget")
@@ -204,8 +265,10 @@ def validate_run_manifest(doc) -> list[str]:
     for m in doc["output_modes"]:
         if m not in MODEL_MODES[fam]:
             errs.append(f"output mode {m!r} unsupported by {fam}")
-    if fam == "core" and doc["flex_modes_unverified"]:
-        errs.append("flex_modes_unverified is meaningless for core")
+    if fam != "flex" and doc["flex_modes_unverified"]:
+        errs.append(f"flex_modes_unverified is meaningless for {fam}")
+    if doc["regime"] not in MODEL_REGIMES[fam]:   # the per-family lists live in modes.MODEL_REGIMES
+        errs.append(f"regime {doc['regime']!r} does not exist for {fam} (allowed: {', '.join(MODEL_REGIMES[fam])})")
     if fam == "flex" and set(doc["output_modes"]) != set(MODEL_MODES["flex"]) and not doc["flex_modes_unverified"]:
         errs.append("flex fine-tuning must cover all three modes unless flex_modes_unverified is stamped (D-18)")
     return errs
@@ -217,6 +280,7 @@ def validate_license_registry(doc) -> list[str]:
 
 VALIDATORS = {
     "nemo_manifest_row": validate_nemo_row,
+    "realtime_manifest_row": validate_realtime_row,
     "canonical_manifest_row": validate_canonical_row,
     "qa_sidecar": validate_qa_sidecar,
     "gate_attestation": validate_attestation,

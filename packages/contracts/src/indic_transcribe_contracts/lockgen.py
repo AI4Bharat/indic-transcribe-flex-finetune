@@ -12,7 +12,8 @@ from importlib import resources
 from pathlib import Path
 
 from . import policy
-from .languages import CORE_LANGUAGES, FLEX_LANGUAGES, LANGUAGES
+from .modes import MODEL_REGIMES
+from .languages import CORE_LANGUAGES, FLEX_LANGUAGES, LANGUAGES, REALTIME_LANGUAGES
 from .modes import MODEL_MODES, mode_tuple_table, prompt_tokens
 from .reason_codes import REASON_CODE_ENUM
 from .schemas import SCHEMA_NAMES, render
@@ -27,7 +28,11 @@ def _sha(text: str) -> str:
 
 
 def prompt_schema_hash(model: str) -> str:
-    """Hash of the model's prompt schema: layout template + supported modes + tuples + language list."""
+    """Hash of the model's prompt schema: layout template + supported modes + tuples + language list.
+    Realtime has no prompt tokens: its hash covers the language order, prompt indices and vocabulary layout."""
+    if model == "realtime":
+        from . import realtime
+        return realtime.prompt_schema_hash()
     doc = {
         "model": model,
         "modes": {m: list(mode_tuple_table()[m]) for m in MODEL_MODES[model]},
@@ -38,7 +43,15 @@ def prompt_schema_hash(model: str) -> str:
     return _sha(json.dumps(doc, sort_keys=True, ensure_ascii=False))
 
 
+def _realtime_lock() -> dict:
+    from . import realtime as rt
+    return {"languages": list(REALTIME_LANGUAGES), "prompt_index": rt.PROMPT_INDEX, "num_prompts": rt.NUM_PROMPTS,
+            "vocab_per_lang": rt.VOCAB_PER_LANG, "blank_id": rt.BLANK_ID, "unk_id": rt.UNK_ID, "lang_field": rt.LANG_FIELD,
+            "tokenizer_files": rt.REALTIME_TOKENIZER_SHA256, "text_contract": rt.text_contract()}
+
+
 def build_lock(spl_token_ids: dict[str, dict[str, int]] | None = None) -> dict:
+    hashed = (*TOKENIZER_LOCK, "realtime")
     lock = {
         "contract_version": CONTRACT_VERSION,
         "package": {"name": "indic-transcribe-contracts", "version": PACKAGE_VERSION,
@@ -46,7 +59,7 @@ def build_lock(spl_token_ids: dict[str, dict[str, int]] | None = None) -> dict:
         "schemas": {n: {"sha256": _sha(render(n))} for n in SCHEMA_NAMES},
         "reason_codes_sha256": _sha(json.dumps(list(REASON_CODE_ENUM))),
         "languages": {
-            "core": list(CORE_LANGUAGES), "flex": list(FLEX_LANGUAGES),
+            "core": list(CORE_LANGUAGES), "flex": list(FLEX_LANGUAGES), "realtime": list(REALTIME_LANGUAGES),
             "registry_sha256": _sha(json.dumps({k: [v.name, v.iso639_3, list(v.scripts), v.group,
                                                     list(v.digit_sets)] for k, v in LANGUAGES.items()},
                                                ensure_ascii=False, sort_keys=True)),
@@ -54,9 +67,11 @@ def build_lock(spl_token_ids: dict[str, dict[str, int]] | None = None) -> dict:
         "modes": {"tuples": mode_tuple_table(), "model_modes": {k: list(v) for k, v in MODEL_MODES.items()}},
         "tokenizer": {
             "vocab_size": VOCAB_SIZE, "files": TOKENIZER_LOCK,
-            "tokenizer_hash": {m: tokenizer_hash(m) for m in TOKENIZER_LOCK},
-            "prompt_schema_hash": {m: prompt_schema_hash(m) for m in TOKENIZER_LOCK},
+            "tokenizer_hash": {m: tokenizer_hash(m) for m in hashed},
+            "prompt_schema_hash": {m: prompt_schema_hash(m) for m in hashed},
         },
+        "regimes": {m: list(r) for m, r in MODEL_REGIMES.items()},   # added in 1.0.4
+        "realtime": _realtime_lock(),   # added in 1.0.4
         "policy": {k: v for k, v in vars(policy).items() if k.isupper() and not k.startswith("_")},
     }
     if spl_token_ids:

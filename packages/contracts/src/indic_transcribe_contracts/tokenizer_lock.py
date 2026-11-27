@@ -67,9 +67,12 @@ def sha256_file(path: str | os.PathLike) -> str:
 def verify_tokenizer_dir(directory: str | os.PathLike, model: str) -> list[str]:
     """Return a list of problems (empty = locked tokenizer verified).
 
-    Each file may equal the released HF file (``TOKENIZER_LOCK``) or the variant embedded in the released
-    ``.nemo`` (``NEMO_TOKENIZER_SHA256``).
+    Core/Flex: each file may equal the released HF file (``TOKENIZER_LOCK``) or the variant embedded in the released
+    ``.nemo`` (``NEMO_TOKENIZER_SHA256``). Realtime: the 27 per-language models of ``realtime.REALTIME_TOKENIZER_SHA256``.
     """
+    if model == "realtime":
+        from . import realtime
+        return realtime.verify_tokenizer_dir(directory)
     d = Path(directory)
     lock = TOKENIZER_LOCK[model]
     nemo = NEMO_TOKENIZER_SHA256.get(model, {})
@@ -87,7 +90,11 @@ def verify_tokenizer_dir(directory: str | os.PathLike, model: str) -> list[str]:
 
 
 def tokenizer_hash(model: str) -> str:
-    """Single fingerprint of the locked tokenizer identity (spl + multilingual sha256)."""
+    """Single fingerprint of the locked tokenizer identity (core/flex: spl + multilingual sha256; realtime: the 27
+    per-language models)."""
+    if model == "realtime":
+        from . import realtime
+        return realtime.tokenizer_hash()
     lock = TOKENIZER_LOCK[model]
     h = hashlib.sha256()
     for name in REQUIRED_FILES:
@@ -193,15 +200,34 @@ class TokenizerGate:
         return res
 
 
+def tokenizer_gate(directory: str | os.PathLike, model: str, *, verify_lock: bool = True):
+    """The zero-<unk> gate of ``model``: ``TokenizerGate`` for core/flex, ``RealtimeTokenizerGate`` for realtime.
+    Both expose ``check(text, lang, mode) -> GateResult`` and ``assert_ok``."""
+    if model == "realtime":
+        from .realtime import RealtimeTokenizerGate
+        return RealtimeTokenizerGate(directory, model, verify_lock=verify_lock)
+    return TokenizerGate(directory, model, verify_lock=verify_lock)
+
+
+def marker_file(model: str) -> str:
+    """A file whose presence identifies ``<dir>`` as the tokenizer directory of ``model`` (relative path)."""
+    if model == "realtime":
+        from .languages import REALTIME_LANGUAGES
+        from .realtime import TOKENIZER_FILE
+        return f"{REALTIME_LANGUAGES[0]}/{TOKENIZER_FILE}"
+    return SPL_FILE
+
+
 def find_assets_dir(model: str) -> Path | None:
     """Locate released tokenizer files for tests/tools: $INDIC_TRANSCRIBE_TOKENIZER_DIR/<model>,
     else a ``design/assets/<model>`` directory found by walking up from the CWD."""
+    marker = marker_file(model)
     env = os.environ.get("INDIC_TRANSCRIBE_TOKENIZER_DIR")
-    if env and (Path(env) / model / SPL_FILE).exists():
+    if env and (Path(env) / model / marker).exists():
         return Path(env) / model
     for base in [Path.cwd(), *Path.cwd().parents, Path(__file__).resolve().parent, *Path(__file__).resolve().parents]:
         cand = base / "design" / "assets" / model
-        if (cand / SPL_FILE).exists():
+        if (cand / marker).exists():
             return cand
     return None
 

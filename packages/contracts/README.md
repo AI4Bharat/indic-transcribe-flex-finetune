@@ -1,7 +1,7 @@
 # indic-transcribe-contracts
 
 Shared, versioned contracts for the `indic-transcribe-data` (data builder) and `indic-transcribe-finetune`
-(fine-tuning) repositories. Both pin this exact wheel (`indic-transcribe-contracts==1.0.3`, plus its SHA-256), so the
+(fine-tuning) repositories. Both pin this exact wheel (`indic-transcribe-contracts==1.0.4`, plus its SHA-256), so the
 language inventory, prompt tuples, tokenizer identity and manifest schemas cannot drift between producer and consumer.
 
 * contract version: `itcontracts/1.0` (schemas are additive-only within a major version)
@@ -72,6 +72,7 @@ because SentencePiece's NFKC folds a ligature) is reported as `tokenizer_roundtr
 * Sample sentences used in the tests are in `tests/samples.py`; entries marked LOW were written by a non-native author
   and only exercise script and tokenizer coverage.
 
+
 ## Schemas (`src/indic_transcribe_contracts/schemas/`)
 
 | Schema file | Version string | Used for |
@@ -105,7 +106,7 @@ CLI: `itcontracts validate nemo_manifest_row manifest.jsonl --model flex`, `itco
 
 `itcontracts/<major>.<minor>`. Within a major version schemas only gain optional properties and enum values;
 `is_compatible(row_version, supported)` accepts same-major rows with a minor not newer than the reader. Consumers pin
-`indic-transcribe-contracts==1.0.3` and the wheel SHA-256 and compare `contracts.lock.json` hashes.
+`indic-transcribe-contracts==1.0.4` and the wheel SHA-256 and compare `contracts.lock.json` hashes.
 
 ## Tests
 

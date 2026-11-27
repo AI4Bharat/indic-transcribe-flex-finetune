@@ -3,7 +3,7 @@
 # regex 2026.11.19 need >= 3.11, so this pin set cannot resolve on 3.10 or 3.11. Install with:  pip install -c constraints.txt -e packages/contracts -e packages/data
 # Output bytes (FLAC/PCM hashes) depend on soxr, libsndfile (via soundfile) and numpy: keep these pinned. A hashed lock is
 # produced at release time with `pip-compile --generate-hashes` in the release container (see Dockerfile; digest pending).
-indic-transcribe-contracts==1.0.3
+indic-transcribe-contracts==1.0.4
 numpy==2.5.5
 pyarrow==26.0.1
 soundfile==0.14.0

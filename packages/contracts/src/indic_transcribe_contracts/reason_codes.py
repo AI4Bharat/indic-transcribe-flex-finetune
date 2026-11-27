@@ -108,6 +108,18 @@ _RC: dict[str, tuple[str, str]] = {
     "flex_itn_romanized_content_warn": ("warn", "Latin ITN tokens missing from the romanized target (warn band)."),
     "flex_itn_romanized_content_review": ("review", "Latin ITN tokens missing from the romanized target (review band)."),
     "flex_number_mismatch_review": ("review", "Numbers disagree between sibling targets (ITN vs native or romanized)."),
+    # added in 1.0.4 (additive): realtime text contract (letters-only targets, one 256-piece vocabulary per language)
+    "latin_in_native_target": ("quarantine", "Latin letters in a non-English realtime target (script-pure contract); transliterate or drop the row."),
+    "symbol_needs_verbalisation": ("quarantine", "Target has a symbol that is read aloud (currency, percent, maths, &, @, #); write it as words."),
+    "annotation_markup": ("quarantine", "Target has annotation markup ([..], <..>, {..}, (..), *, or any other bracket such as ⟨..⟩ 【..】 ⸨..⸩); remove the tag from the transcript."),
+    "punctuation_in_realtime_target": ("hard_fail", "Realtime target contains punctuation (the released model emits none; the normaliser removes it)."),
+    "transliteration_rejected": ("quarantine", "Supplied transliteration is unusable (still has Latin, or changed the non-Latin words)."),
+    "ctc_infeasible": ("quarantine", "More tokens (plus adjacent repeats) than 80 ms encoder frames: text is longer than its audio."),
+    "ambiguous_apostrophe": ("quarantine", "A quotation contains more than one word-final apostrophe candidate: which one closes the quote cannot be decided."),
+    "ctc_infeasible_warn": ("warn", "As ctc_infeasible, downgraded by the recipe (text.ctc_infeasible: warn): the CTC loss of this row is infinite."),
+    "redacted_token": ("quarantine", "Target contains the literal REDACTED placeholder: the words were removed from the transcript, the audio still has them."),
+    "normalizer_not_idempotent": ("quarantine", "Normalising the normalised realtime target changed it again (a normaliser defect): the row is held back, never packed; report the text."),
+    "survival_below_threshold": ("hard_fail", "Too large a share of a language's rows was quarantined: the surviving set is not representative."),
 }
 
 REASON_CODES: dict[str, dict[str, str]] = {k: {"severity": s, "description": d} for k, (s, d) in _RC.items()}

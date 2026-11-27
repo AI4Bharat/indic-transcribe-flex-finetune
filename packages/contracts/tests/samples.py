@@ -64,3 +64,11 @@ SD_STANDARD = "اڄ موسم ڏاڍو سٺو آهي."
 
 # Characters verified (by encoding) to be <unk> in the released multilingual tokenizer.
 KNOWN_UNK_PUNCTUATION = "\u0964\u0965\u06d4\u2013\u2014\u2018\u2019\u201c\u201d\u20b9"
+
+
+# Realtime: letters and spaces only (the 256-piece per-language tokenizers have no sentence punctuation in most
+# languages), English lower-cased, Sindhi in Devanagari (the realtime Sindhi vocabulary is Devanagari only).
+SD_DEVANAGARI = "मुहिंजो नालो राहुल आहे"  # LOW
+REALTIME_NATIVE = {k: v.rstrip(".") for k, v in NATIVE.items()}
+REALTIME_NATIVE["sd"] = SD_DEVANAGARI
+REALTIME_NATIVE["en"] = REALTIME_NATIVE["en"].lower()

@@ -10,6 +10,7 @@ CASES = [
     ("nemo_manifest_row", lambda: golden_nemo_row("hi", "native")),
     ("nemo_manifest_row", lambda: golden_nemo_row("ta", "native")),
     ("nemo_manifest_row", lambda: golden_nemo_row("hi", "itn")),
+    ("realtime_manifest_row", lambda: fresh("realtime_manifest_row")),
     ("canonical_manifest_row", lambda: golden_canonical_row("hi", "native")),
     ("canonical_manifest_row", lambda: golden_canonical_row("hi", "romanized")),
     ("qa_sidecar", lambda: fresh("qa_sidecar")),
@@ -29,7 +30,7 @@ def test_base_valid_and_all_singles_fail(name, make):
     assert not survivors, survivors[:20]
 
 
-@pytest.mark.parametrize("name,make", [CASES[0], CASES[3]], ids=["nemo", "canonical"])
+@pytest.mark.parametrize("name,make", [CASES[0], CASES[4], CASES[3]], ids=["nemo", "canonical", "realtime"])
 def test_ten_thousand_mutations_all_fail(name, make):
     base = make()
     muts = mutations.generate(name, base, target=TARGET)
@@ -56,4 +57,8 @@ def test_semantic_mutants_present_for_required_corruptions():
     names = {m.name for m in mutations.single_mutants("nemo_manifest_row", golden_nemo_row())}
     for must in ("semantic:both_flags_true", "semantic:native_ascii_digit", "semantic:banned_redacted",
                  "semantic:core_itn", "semantic:lang_mismatch_source"):
+        assert must in names
+    names = {m.name for m in mutations.single_mutants("realtime_manifest_row", fresh("realtime_manifest_row"))}
+    for must in ("semantic:ascii_digit", "semantic:latin_word_in_native", "semantic:single_latin_letter",
+                 "semantic:currency_symbol", "semantic:angle_markup", "semantic:core_model", "semantic:lang_mismatch_target"):
         assert must in names

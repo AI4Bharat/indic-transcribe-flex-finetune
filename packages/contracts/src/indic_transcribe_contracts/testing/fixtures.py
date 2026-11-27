@@ -8,7 +8,7 @@ from ..languages import LANGUAGES
 from ..modes import MODES
 from ..version import (ATTESTATION_SCHEMA_VERSION, CANONICAL_SCHEMA_VERSION, CONTRACT_VERSION, CONTRACTS_DEPENDENCY,
                        LICENSE_REGISTRY_SCHEMA_VERSION, NEMO_SCHEMA_VERSION, QA_SCHEMA_VERSION,
-                       RUN_MANIFEST_SCHEMA_VERSION)
+                       REALTIME_SCHEMA_VERSION, RUN_MANIFEST_SCHEMA_VERSION)
 
 GOLDEN_TEXT = {
     ("hi", "native"): "आज मौसम बहुत अच्छा है.",
@@ -32,6 +32,24 @@ def golden_nemo_row(lang: str = "hi", mode: str = "native") -> dict:
         "duration": 12.5, "text": GOLDEN_TEXT[(lang, mode)], "lang": lang, "source_lang": lang, "target_lang": lang,
         "taskname": "asr", "itn": itn, "romanized": rom, "pnc": "yes",
         "shard_id": "shard-000001", "segment_id": f"seg-{lang}-0001", "provenance_ref": "prov-0001",
+    }
+
+
+#: realtime targets: letters and spaces only (no sentence punctuation, digits or Latin in a non-English row)
+GOLDEN_REALTIME_TEXT = {
+    "hi": "आज मौसम बहुत अच्छा है",
+    "ta": "நான் இன்று காலை சந்தைக்குச் சென்றேன்",
+    "en": "the weather is very nice today",
+    "as": "মোৰ নাম ৰাহুল আৰু মই গুৱাহাটীত থাকো",
+}
+
+
+def golden_realtime_row(lang: str = "hi") -> dict:
+    return {
+        "id": f"seg-{lang}-native-0001", "schema_version": REALTIME_SCHEMA_VERSION,
+        "audio_filepath": "audio/ab/seg-0001.flac", "duration": 12.5, "text": GOLDEN_REALTIME_TEXT[lang],
+        "lang": lang, "source_lang": lang, "target_lang": lang, "taskname": "asr",
+        "shard_id": "shard-000000", "segment_id": f"seg-{lang}-0001", "provenance_ref": "prov-0001",
     }
 
 
@@ -132,7 +150,8 @@ def golden_license_registry() -> dict:
 
 
 GOLDEN = {
-    "nemo_manifest_row": golden_nemo_row, "canonical_manifest_row": golden_canonical_row,
+    "nemo_manifest_row": golden_nemo_row, "realtime_manifest_row": golden_realtime_row,
+    "canonical_manifest_row": golden_canonical_row,
     "qa_sidecar": golden_qa_sidecar, "gate_attestation": golden_attestation,
     "run_manifest": golden_run_manifest, "license_registry": golden_license_registry,
 }
@@ -148,6 +167,7 @@ def example_documents() -> dict[str, object]:
         "nemo_row_core_hi_native.json": golden_nemo_row("hi", "native"),
         "nemo_row_flex_hi_itn.json": golden_nemo_row("hi", "itn"),
         "nemo_row_flex_hi_romanized.json": golden_nemo_row("hi", "romanized"),
+        "realtime_row_hi.json": golden_realtime_row("hi"),
         "canonical_row_hi_native.json": golden_canonical_row("hi", "native"),
         "canonical_row_hi_itn.json": golden_canonical_row("hi", "itn"),
         "qa_sidecar.json": golden_qa_sidecar(),

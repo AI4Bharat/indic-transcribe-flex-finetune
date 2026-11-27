@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "indic-transcribe-contracts"
-version = "1.0.3"
+version = "1.0.4"
 description = "Shared contracts for the indic-transcribe data and fine-tuning repositories: language registries, prompt tuples, tokenizer lock, JSON Schemas and validators."
 readme = "README.md"
 requires-python = ">=3.12"

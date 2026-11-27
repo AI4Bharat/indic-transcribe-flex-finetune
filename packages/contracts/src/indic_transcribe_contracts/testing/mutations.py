@@ -244,6 +244,33 @@ NEMO_SEMANTIC: list[tuple[str, Callable, dict]] = [
     ("itn_uppercase", _upd(("itn",), "True"), {}),
 ]
 
+# realtime rows (added in 1.0.4): letters-only text contract, one output mode, no AED flags
+REALTIME_SEMANTIC: list[tuple[str, Callable, dict]] = [
+    ("lang_mismatch_source", _upd(("source_lang",), "en"), {}),
+    ("lang_mismatch_target", _upd(("target_lang",), "ta"), {}),
+    ("lang_mismatch_lang", _upd(("lang",), "bn"), {}),
+    ("ascii_digit", lambda d: _set(d, ("text",), "आज 5 बजे है"), {}),
+    ("devanagari_digit", lambda d: _set(d, ("text",), "आज ५ बजे है"), {}),
+    ("banned_redacted", lambda d: _set(d, ("text",), "मेरा नाम REDACTED है"), {}),
+    ("control_char", lambda d: _set(d, ("text",), "आज\tमौसम"), {}),
+    ("non_nfc", lambda d: _set(d, ("text",), "आज e\u0301"), {}),
+    ("whitespace_only", _upd(("text",), "   "), {}),
+    ("latin_word_in_native", lambda d: _set(d, ("text",), "आज का weather बहुत अच्छा है और मैं बाहर जाऊँगा"), {}),
+    ("single_latin_letter", lambda d: _set(d, ("text",), "आज का मौसम बहुत अच्छा है और मैं बाहर जाऊँगा a"), {}),
+    ("all_latin", _upd(("text",), "this is clearly english text"), {}),
+    ("currency_symbol", lambda d: _set(d, ("text",), "दाम सौ ₹ है"), {}),
+    ("percent_symbol", lambda d: _set(d, ("text",), "सौ % सही है"), {}),
+    ("ampersand", lambda d: _set(d, ("text",), "राम & श्याम"), {}),
+    ("plus_sign", lambda d: _set(d, ("text",), "दो + दो"), {}),
+    ("angle_markup", lambda d: _set(d, ("text",), "आज <हँसी> मौसम अच्छा है"), {}),
+    ("square_markup", lambda d: _set(d, ("text",), "आज [हँसी] मौसम अच्छा है"), {}),
+    ("star_markup", lambda d: _set(d, ("text",), "आज *हँसी* मौसम अच्छा है"), {}),
+    ("aed_schema_version", _upd(("schema_version",), "itdb.nemo-aed/v1.0"), {}),
+    ("core_model", lambda d: d, {"model": "core"}),
+    ("flex_model", lambda d: d, {"model": "flex"}),
+    ("unknown_model", lambda d: d, {"model": "ultra"}),
+]
+
 CANONICAL_SEMANTIC: list[tuple[str, Callable, dict]] = [
     ("mixed_itn_alias_stored", _upd(("output_mode",), "mixed_itn"), {}),
     ("both_mode_string", _upd(("output_mode",), "itn,romanized"), {}),
@@ -302,10 +329,14 @@ RUN_SEMANTIC: list[tuple[str, Callable, dict]] = [
     ("recipe_calibrated", _upd(("recipe_status",), "calibrated"), {}),
     ("missing_contracts_sha", lambda d: (d.pop("contracts_sha256"), d)[1], {}),
     ("lora_regime", _upd(("regime",), "lora"), {}),
+    ("realtime_regime_on_flex", _upd(("regime",), "heads_only"), {}),
+    ("realtime_with_flex_modes", lambda d: (d["model"].update(family="realtime"), d)[1], {}),
+    ("realtime_with_aed_regime", lambda d: (d["model"].update(family="realtime"), d.update(output_modes=["native"], regime="decoder_only"), d)[2], {}),
 ]
 
 SEMANTIC = {
-    "nemo_manifest_row": NEMO_SEMANTIC, "canonical_manifest_row": CANONICAL_SEMANTIC,
+    "nemo_manifest_row": NEMO_SEMANTIC, "realtime_manifest_row": REALTIME_SEMANTIC,
+    "canonical_manifest_row": CANONICAL_SEMANTIC,
     "qa_sidecar": QA_SEMANTIC, "gate_attestation": ATTEST_SEMANTIC, "run_manifest": RUN_SEMANTIC,
 }
 

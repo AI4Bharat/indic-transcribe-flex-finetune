@@ -21,7 +21,7 @@ def main(argv=None) -> int:
     v = sub.add_parser("validate")
     v.add_argument("schema", choices=sorted(validators.VALIDATORS))
     v.add_argument("jsonl")
-    v.add_argument("--model", choices=["core", "flex"])
+    v.add_argument("--model", choices=["core", "flex", "realtime"])
     a = ap.parse_args(argv)
     if a.cmd == "build-schemas":
         for p_ in schemas.build_schemas():

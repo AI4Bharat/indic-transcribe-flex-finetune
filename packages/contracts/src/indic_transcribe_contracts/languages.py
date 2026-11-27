@@ -9,9 +9,13 @@ CORE_LANGUAGES: tuple[str, ...] = tuple(
     "as bn brx doi gu hi kn ks kok mai ml mni mr ne or pa sa sat sd ta te ur en bho bhb".split()
 )
 FLEX_LANGUAGES: tuple[str, ...] = CORE_LANGUAGES + ("hne", "bgc")
+# Realtime: the same 27 languages as flex, in the order of the released model's ``tokenizer.langs`` (bgc before hne).
+# The order is the per-language vocabulary offset order (global id = index * 256 + local id): never reorder.
+REALTIME_LANGUAGES: tuple[str, ...] = CORE_LANGUAGES + ("bgc", "hne")
 
-MODELS: tuple[str, ...] = ("core", "flex")
-MODEL_LANGUAGES: dict[str, tuple[str, ...]] = {"core": CORE_LANGUAGES, "flex": FLEX_LANGUAGES}
+MODELS: tuple[str, ...] = ("core", "flex", "realtime")
+MODEL_LANGUAGES: dict[str, tuple[str, ...]] = {"core": CORE_LANGUAGES, "flex": FLEX_LANGUAGES,
+                                               "realtime": REALTIME_LANGUAGES}
 
 
 @dataclass(frozen=True)
@@ -85,7 +89,7 @@ _LANGS = [
 ]
 
 LANGUAGES: dict[str, Language] = {lang.code: lang for lang in _LANGS}
-assert set(LANGUAGES) == set(FLEX_LANGUAGES) and len(FLEX_LANGUAGES) == 27 and len(CORE_LANGUAGES) == 25
+assert set(LANGUAGES) == set(FLEX_LANGUAGES) == set(REALTIME_LANGUAGES) and len(FLEX_LANGUAGES) == 27 and len(CORE_LANGUAGES) == 25
 
 GROUPS: tuple[str, ...] = tuple(sorted({lang.group for lang in _LANGS}))
 

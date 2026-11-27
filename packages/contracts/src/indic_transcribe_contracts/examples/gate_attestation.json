@@ -1,7 +1,7 @@
 {
   "audio_content_root": "4813494d137e1631bba301d5acab6e7bb7aa74ce1185d456565ef51d737677b2",
   "contract_version": "itcontracts/1.0",
-  "contracts_dependency": "indic-transcribe-contracts==1.0.3",
+  "contracts_dependency": "indic-transcribe-contracts==1.0.4",
   "contracts_sha256": "ba59926159d2aa256eb8739b8da7e2b574b960e1202c6d624cbe981cef996c91",
   "created_at": "2026-01-01T00:00:00Z",
   "created_by": "indic-transcribe-data/1.0.0",

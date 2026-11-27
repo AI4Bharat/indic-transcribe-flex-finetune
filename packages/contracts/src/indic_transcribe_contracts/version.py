@@ -1,11 +1,12 @@
 """Version constants. Schemas are additive-only within a major version."""
 
-PACKAGE_VERSION = "1.0.3"
+PACKAGE_VERSION = "1.0.4"
 CONTRACT_VERSION = "itcontracts/1.0"
 CONTRACTS_DEPENDENCY = f"indic-transcribe-contracts=={PACKAGE_VERSION}"
 
 CANONICAL_SCHEMA_VERSION = "itdb.canonical/v1.0"
 NEMO_SCHEMA_VERSION = "itdb.nemo-aed/v1.0"
+REALTIME_SCHEMA_VERSION = "itdb.nemo-rnnt-prompt/v1.0"   # added in 1.0.4: realtime (prompt-index RNNT/CTC) training row
 QA_SCHEMA_VERSION = "itdb.qa/v1.0"
 ATTESTATION_SCHEMA_VERSION = "itdb.attestation/v1.0"
 RUN_MANIFEST_SCHEMA_VERSION = "itf.run-manifest/v1.0"

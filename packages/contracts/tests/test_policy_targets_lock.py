@@ -48,7 +48,7 @@ def test_committed_lock_is_current():
 def test_lock_contents():
     lock = load_lock()
     assert lock["contract_version"] == "itcontracts/1.0"
-    assert lock["package"]["dependency"] == "indic-transcribe-contracts==1.0.3"
+    assert lock["package"]["dependency"] == "indic-transcribe-contracts==1.0.4"
     assert lock["tokenizer"]["vocab_size"] == 7152
     assert lock["modes"]["tuples"] == {"native": ["false", "false"], "itn": ["true", "false"], "romanized": ["false", "true"]}
     assert lock["modes"]["model_modes"]["core"] == ["native"]
