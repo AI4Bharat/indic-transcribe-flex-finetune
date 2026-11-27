@@ -11,6 +11,11 @@ references, or the value an ideal system would have), so a share is never read w
   references of the same rows (legitimate code-switching shows up there too); ``excess`` = hyp - ref.
 - ``repeat_loop``: fraction of rows with one word repeated more than 5 times consecutively in the
   hypothesis but not in the reference (decoder looping).
+- ``runaway_insertion``: rows whose normalised hypothesis is more than 3 times as long as the reference, in words
+  (and at least 10 words longer) or in characters without spaces (and at least 50 longer): a decode that ran away,
+  whatever it repeats (a word, a phrase, a digit string with no spaces). Null: 0.0. Each such row is listed by id,
+  because one of them can move the WER of a 150-utterance language by more than 10 points, which a WER average
+  hides. Certification compares the count with the base model's (``guards.forgetting.safety_gate``).
 Which rows are "silence" comes from an empty reference or ``is_silence: true`` on the manifest row.
 """
 from __future__ import annotations
@@ -21,6 +26,11 @@ from .normalize import normalize
 PURITY_MIN = 0.95
 RUN_MAX = 3
 REPEAT_MAX = 5
+RUNAWAY_RATIO = 3.0
+RUNAWAY_MIN_EXTRA_WORDS = 10
+RUNAWAY_MIN_EXTRA_CHARS = 50
+RUNAWAY_RULE = (f"hypothesis > {RUNAWAY_RATIO:g}x the reference in words (and >= {RUNAWAY_MIN_EXTRA_WORDS} more) "
+                f"or in characters without spaces (and >= {RUNAWAY_MIN_EXTRA_CHARS} more), after normalisation")
 
 
 def _expected_scripts(lang: str, mode: str):
@@ -50,6 +60,14 @@ def _max_run(words: list[str]) -> int:
     return best
 
 
+def runaway(nref: str, nhyp: str) -> bool:
+    """True when the normalised hypothesis ran away from the normalised reference (see ``RUNAWAY_RULE``)."""
+    rw, hw = len(nref.split()), len(nhyp.split())
+    rc, hc = len(nref.replace(" ", "")), len(nhyp.replace(" ", ""))
+    return ((hw > RUNAWAY_RATIO * max(rw, 1) and hw - rw >= RUNAWAY_MIN_EXTRA_WORDS)
+            or (hc > RUNAWAY_RATIO * max(rc, 1) and hc - rc >= RUNAWAY_MIN_EXTRA_CHARS))
+
+
 def _rate(num: int, den: int):
     return num / den if den else None
 
@@ -59,6 +77,7 @@ def safety_metrics(rows: list[dict]) -> dict:
     red_h = red_r = unk = 0
     ws_h = ws_r = ws_den = 0
     loop_h = loop_r = 0
+    runaway_rows = []
     for r in rows:
         ref, hyp = r.get("reference") or "", r.get("hypothesis") or ""
         nref, nhyp = normalize(ref, r["lang"], r.get("mode", "native")), normalize(hyp, r["lang"], r.get("mode", "native"))
@@ -77,6 +96,14 @@ def safety_metrics(rows: list[dict]) -> dict:
         lh, lr = _max_run(nhyp.split()) > REPEAT_MAX, _max_run(nref.split()) > REPEAT_MAX
         loop_h += lh and not lr
         loop_r += lr
+        if runaway(nref, nhyp):
+            rw, hw = len(nref.split()), len(nhyp.split())
+            rc, hc = len(nref.replace(" ", "")), len(nhyp.replace(" ", ""))
+            runaway_rows.append({"id": r.get("id"), "lang": r["lang"], "mode": r.get("mode", "native"),
+                                 "ref_words": rw, "hyp_words": hw, "extra_words": hw - rw,
+                                 "ref_chars": rc, "hyp_chars": hc, "extra_chars": hc - rc,
+                                 "hypothesis_start": nhyp[:80]})
+    runaway_rows.sort(key=lambda x: (-x["extra_chars"], str(x["id"])))
     n = len(rows)
     ws_rate_h, ws_rate_r = _rate(ws_h, ws_den), _rate(ws_r, ws_den)
     return {
@@ -90,4 +117,6 @@ def safety_metrics(rows: list[dict]) -> dict:
                          "rule": f"purity<{PURITY_MIN} or unexpected run>={RUN_MAX}",
                          "available": contracts.SOURCE == "contracts"},
         "repeat_loop": {"rate": _rate(loop_h, n), "null": _rate(loop_r, n), "threshold": REPEAT_MAX},
+        "runaway_insertion": {"rate": _rate(len(runaway_rows), n), "null": 0.0, "count": len(runaway_rows),
+                              "rule": RUNAWAY_RULE, "rows": runaway_rows},
     }

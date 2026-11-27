@@ -48,9 +48,25 @@ def to_markdown(rep: dict) -> str:
         L.append(f"| {c['lang']} | {c['mode']} | {z['n_utterances']} | {z['minutes']} | {_f(c['raw']['wer'])} | "
                  f"{_f(c['norm']['wer'])} | {_f(c['norm']['cer'])} | {'yes' if z['claimable'] else 'NO'} |")
     L += ["", "## Safety (rate vs null expectation)", "", "| metric | rate | null |", "|---|---|---|"]
-    for k in ("silence_hallucination", "redacted_literal", "unk_literal", "wrong_script", "repeat_loop"):
-        v = s[k]
-        L.append(f"| {k} | {_f(v['rate'], False)} | {_f(v['null'], False)} |")
+    for k in ("silence_hallucination", "redacted_literal", "unk_literal", "wrong_script", "repeat_loop", "runaway_insertion"):
+        v = s.get(k)
+        if v is not None:
+            L.append(f"| {k} | {_f(v['rate'], False)} | {_f(v['null'], False)} |")
+    ra = s.get("runaway_insertion")
+    if ra and ra["rows"]:
+        L += ["", f"## Runaway insertions ({ra['count']} rows)", "",
+              f"Rule: {ra['rule']}. Extra words count as insertions in the row's cell WER; the column \"cell WER "
+              "points\" is roughly how much of that cell's WER this one row accounts for. A runaway inside one long "
+              "token (digits, no spaces) shows in characters and CER, and may barely move WER.", "",
+              "| id | language | mode | ref words | hyp words | ref chars | hyp chars | cell WER points | hypothesis starts |",
+              "|---|---|---|---|---|---|---|---|---|"]
+        for x in ra["rows"]:
+            c = a["cells"].get(f"{x['lang']}|{x['mode']}") or {}
+            refw = (c.get("norm") or {}).get("ref_words")
+            pts = f"{100 * x['extra_words'] / refw:.1f}" if refw and x["extra_words"] > 0 else "n/a"
+            L.append(f"| {x['id']} | {x['lang']} | {x['mode']} | {x['ref_words']} | {x['hyp_words']} | "
+                     f"{x.get('ref_chars', 'n/a')} | {x.get('hyp_chars', 'n/a')} | {pts} | "
+                     f"{x['hypothesis_start'].replace('|', ' ')} |")
     if rep.get("rtfx"):
         r = rep["rtfx"]
         L += ["", "## Throughput", "", f"RTFx {r['rtfx'] and round(r['rtfx'],1)} ({r['audio_sec']:.0f} s audio in {r['wall_sec']:.1f} s). {r['includes']}"]

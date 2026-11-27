@@ -104,6 +104,30 @@ def test_repeat_loop():
     assert s["repeat_loop"]["rate"] == 1.0
 
 
+def test_runaway_insertion_catches_loops_the_word_run_misses():
+    ref = "my favourite quote is from a classic play named hamlet"
+    phrase = row("p", "en", "native", ref, " ".join(["and st"] * 40))          # alternating words: no single-word run
+    digits = row("d", "en", "native", "no two three", "no 2301" + "4" * 200)   # one long unspaced token
+    ok = row("k", "en", "native", ref, ref + " and so on")                     # a few extra words is ordinary error
+    short = row("s", "en", "native", "yes", "yes yes yes yes")                 # long ratio but only 3 extra words
+    s = safety_metrics([phrase, digits, ok, short])
+    assert s["repeat_loop"]["rate"] == 0.0                    # the existing metric does not see these two
+    ra = s["runaway_insertion"]
+    assert ra["count"] == 2 and ra["null"] == 0.0 and ra["rate"] == 0.5
+    assert [x["id"] for x in ra["rows"]] == ["d", "p"] and ra["rows"][1]["extra_words"] == 80 - 10
+    assert ra["rows"][0]["extra_words"] < 0 and ra["rows"][0]["extra_chars"] > 150    # visible in characters only
+
+
+def test_runaway_rows_are_listed_in_the_report():
+    from indic_transcribe_finetune.eval.report import to_markdown
+    rows = [row(f"u{i}", "en", "native", "one two three four five", "one two three four five") for i in range(9)]
+    rows.append(row("loop", "en", "native", "one two three four five", " ".join(["o"] * 105)))
+    rep = build_report(rows, model={"path": "m.nemo", "sha256": "0" * 64},
+                       manifest={"path": "x.jsonl", "sha256": "0" * 64, "n_rows": 10}, wall_sec=None)
+    md = to_markdown(rep)
+    assert "## Runaway insertions (1 rows)" in md and "| loop | en | native | 5 | 105 | 19 | 105 | 200.0 |" in md
+
+
 def test_row_mode_and_prompt_entry():
     assert row_mode({"itn": "true", "romanized": "false"}) == "itn"
     assert row_mode({"itn": "false", "romanized": "true"}) == "romanized"

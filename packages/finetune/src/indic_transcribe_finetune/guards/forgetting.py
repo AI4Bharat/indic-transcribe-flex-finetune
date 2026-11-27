@@ -44,6 +44,7 @@ class ForgettingConfig:
     safety_silence_delta_max: float = 0.005
     safety_redacted_max: float = 0.001
     safety_script_delta_max: float = 0.005
+    safety_runaway_extra_max: int = 0      # runaway-insertion rows allowed beyond the base model's count
 
 
 def _per_utt(rows: list[dict], side: str = "") -> dict:
@@ -216,6 +217,15 @@ def safety_gate(base_safety: dict, ft_safety: dict, cfg: ForgettingConfig) -> di
     if wb is not None and wf is not None and wf - wb > cfg.safety_script_delta_max:
         state = FAIL
         reasons.append(f"wrong-script excess rose {100*(wf-wb):.2f} pp (> {100*cfg.safety_script_delta_max:.1f} pp)")
+    rb, rf = base_safety.get("runaway_insertion"), ft_safety.get("runaway_insertion")
+    if rb is None or rf is None:
+        state = FAIL if state == FAIL else INSUFFICIENT
+        reasons.append("runaway insertions unmeasured (safety metrics without runaway_insertion)")
+    elif rf["count"] - rb["count"] > cfg.safety_runaway_extra_max:
+        state = FAIL
+        ids = ", ".join(f"{x['id']} ({x['hyp_words']} words for {x['ref_words']})" for x in rf["rows"][:10])
+        reasons.append(f"runaway insertions: {rf['count']} rows vs {rb['count']} for the base model "
+                       f"(allowed extra {cfg.safety_runaway_extra_max}): {ids}")
     return {"state": state, "reasons": reasons}
 
 

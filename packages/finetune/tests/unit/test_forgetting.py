@@ -133,6 +133,18 @@ def test_safety_gate_fails_on_redacted_and_silence():
     assert r["gates"]["safety"]["state"] == FAIL
 
 
+def test_safety_gate_fails_on_a_new_runaway_insertion():
+    b, f = paired("hi", "native", 100, 0.1, 0.1)
+    assert _certify(b, f)["gates"]["safety"]["state"] != FAIL
+    ref = f[0]["reference"]
+    f[0] = score_row({"id": f[0]["id"], "lang": "hi", "mode": "native", "reference": ref, "hypothesis": " ".join(["e"] * 60)})
+    r = _certify(b, f)
+    assert r["gates"]["safety"]["state"] == FAIL
+    assert any("runaway insertions: 1 rows vs 0" in x and f[0]["id"] in x for x in r["gates"]["safety"]["reasons"])
+    b[0] = dict(f[0])                              # the base model loops on the same row: no new runaway, no failure
+    assert not any("runaway" in x for x in _certify(b, f)["gates"]["safety"]["reasons"])
+
+
 def test_publish_state_machine():
     ok = {g: {"state": "pass", "reasons": []} for g in REQUIRED_GATES}
     assert publish_state(ok)["state"] == "pass"
