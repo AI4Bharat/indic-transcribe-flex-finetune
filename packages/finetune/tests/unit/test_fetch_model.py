@@ -61,6 +61,9 @@ def test_base_model_pins_match_hub_pins():
     assert shipped
     for fam in shipped:       # a single-model repository ships one
         cfg = load_config(fam, "adapter_linear", "quickstart_24gb", sets=["run.name=t", "data.manifest_filepath=x.jsonl"])
+        if fam not in hub.MODEL_PINS:      # no Hub pin for this family: the config must not pretend there is one
+            assert cfg.base_model.hf_repo is None and cfg.base_model.revision is None
+            continue
         assert cfg.base_model.sha256 == hub.MODEL_PINS[fam]["sha256"] and cfg.base_model.revision == hub.MODEL_PINS[fam]["revision"]
 
 

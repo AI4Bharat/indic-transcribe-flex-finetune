@@ -175,6 +175,11 @@ def validate(cfg: DictConfig) -> dict:
                              "it drives the monitored checkpoint (val_wer / val_wer_avg)")
     check_modes(cfg)
     flags = check_flex_preflight(cfg)
+    if cfg.base_model.family == "realtime":
+        from ..realtime.config import validate_realtime
+        f, w = validate_realtime(cfg, src)
+        flags += f
+        warnings += w
     if cfg.regime.name == "adapter_linear" and not cfg.adapter.enabled:
         raise ConfigError("regime adapter_linear requires adapter.enabled=true")
     if cfg.preset.regime_hint != cfg.regime.name:

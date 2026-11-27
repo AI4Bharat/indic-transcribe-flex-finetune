@@ -49,6 +49,16 @@ def state_inventory(sd: dict) -> dict:
     return out
 
 
+_DTYPE_NAMES = {"torch.float32": "F32", "torch.float16": "F16", "torch.float64": "F64", "torch.bfloat16": "BF16",
+                "torch.int64": "I64", "torch.int32": "I32", "torch.int16": "I16", "torch.int8": "I8", "torch.uint8": "U8",
+                "torch.bool": "BOOL"}
+
+
+def _dtype_name(d: str) -> str:
+    """One spelling for a dtype whether it came from a torch state (``torch.float32``) or a safetensors header (``F32``)."""
+    return _DTYPE_NAMES.get(str(d), str(d))
+
+
 def weights_inventory(weights: str | Path) -> dict:
     """Inventory of a Lightning .ckpt / averaged state file, exactly as ``itf export`` would store it."""
     from .nemo_export import load_checkpoint_state   # allow-lists the omegaconf containers of NeMo Lightning checkpoints
@@ -114,7 +124,7 @@ def fingerprint_clean_process(path: str | Path, kind: str, family: str = "flex",
     return json.loads(r.stdout)
 
 
-def _run_clean(args: list[str], timeout: int):
+def _run_clean(args: list[str], timeout: int, module: str = "indic_transcribe_finetune.export.parity"):
     """Fresh interpreter in an empty cwd (no inherited state, user-site off); the package is found via PYTHONPATH."""
     import os
     import tempfile
@@ -122,7 +132,7 @@ def _run_clean(args: list[str], timeout: int):
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([pkg_root] + [x for x in env.get("PYTHONPATH", "").split(os.pathsep) if x])
     with tempfile.TemporaryDirectory() as cwd:
-        return subprocess.run([sys.executable, "-s", "-B", "-m", "indic_transcribe_finetune.export.parity", *args],
+        return subprocess.run([sys.executable, "-s", "-B", "-m", module, *args],
                               capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env)
 
 
@@ -145,7 +155,7 @@ def compare_fingerprints(src: dict, rel: dict, *, check_config: bool = True) -> 
         if extra:
             p.append(f"{len(extra)} unexpected parameter(s) after reload, e.g. {extra[:3]}")
         for k in sorted(set(st) & set(rt)):
-            if st[k]["shape"] != rt[k]["shape"] or st[k]["dtype"] != rt[k]["dtype"]:
+            if st[k]["shape"] != rt[k]["shape"] or _dtype_name(st[k]["dtype"]) != _dtype_name(rt[k]["dtype"]):
                 p.append(f"{k}: shape/dtype changed {st[k]['shape']}/{st[k]['dtype']} -> {rt[k]['shape']}/{rt[k]['dtype']}")
             elif st[k]["sha256"] != rt[k]["sha256"]:
                 p.append(f"{k}: tensor bytes differ")
@@ -282,8 +292,14 @@ def parity_report(source: str | Path, exported: str | Path, kind: str, family: s
                   fixtures: str | Path | None = None, precision: str = "fp32",
                   source_tensors: dict | None = None, expected_weights_sha256: str | None = None,
                   source_weights: str | Path | None = None, adapter_spec: dict | None = None,
-                  base_null: bool = True) -> dict:
+                  base_null: bool = True, clean_decode=None, base_check_skip: tuple = ()) -> dict:
     """Pre-export trained model vs the exported artefact, as a gate record (pass/fail/insufficient_evidence).
+
+    ``clean_decode(model_path, fixtures, precision, weights=None, adapter_spec=None, adapter_dir=None) -> dict`` replaces
+    the default clean-process decoder (the realtime family supplies its own; it decodes an adapter package applied to
+    the base through ``adapter_dir``). ``source_tensors`` given explicitly with ``kind="adapter"`` is what the package
+    must hold (realtime: adapter tensors plus the target languages' rows); every other tensor of ``source_weights``
+    except the names in ``base_check_skip`` must then equal the base.
 
     ``source`` is the BASE .nemo (architecture authority); ``source_weights`` is the trained pre-export state
     (Lightning .ckpt / averaged state) that was exported. The exported artefact is reloaded in a clean process
@@ -304,11 +320,17 @@ def parity_report(source: str | Path, exported: str | Path, kind: str, family: s
     notes = []
     insufficient = False
     problems = []
-    if source_weights is not None:
+    explicit = source_tensors is not None
+    if source_weights is not None and not explicit:
         source_tensors = weights_inventory(source_weights)
     if source_tensors is not None and kind == "adapter":
         from .packages import split_adapter_state
-        src_fp["tensors"], rest = split_adapter_state(source_tensors)
+        if explicit:
+            src_fp["tensors"] = source_tensors
+            rest = ({k: v for k, v in weights_inventory(source_weights).items()
+                     if k not in source_tensors and k not in set(base_check_skip)} if source_weights is not None else {})
+        else:
+            src_fp["tensors"], rest = split_adapter_state(source_tensors)
         if base_tensors is None:
             insufficient = True
             notes.append("base weights could not be inventoried (needs torch): non-adapter tensors not compared to the base")
@@ -354,21 +376,24 @@ def parity_report(source: str | Path, exported: str | Path, kind: str, family: s
             from .api import run_adapter_spec
             from .packages import has_adapter_tensors
             spec = adapter_spec or run_adapter_spec(source_weights)     # the RUN's spec, independent of the package's
-            if spec is None and has_adapter_tensors(source_tensors):
+            if spec is None and has_adapter_tensors(source_tensors or {}):
                 insufficient = True
                 notes.append("decode parity not run: --source-weights has adapter tensors; pass --adapter-spec "
                              "(or keep the checkpoint in its run dir, next to resolved_config.yaml)")
             elif not rel_fp.get("package_problems"):
-                dec_src = _clean_decode(str(source), str(fixtures), precision, weights=str(source_weights), adapter_spec=spec)
+                dec = clean_decode or _clean_decode
+                dec_src = dec(str(source), str(fixtures), precision, weights=str(source_weights), adapter_spec=spec)
                 if kind == "nemo":
-                    dec_rel = _clean_decode(str(exported), str(fixtures), precision)
+                    dec_rel = dec(str(exported), str(fixtures), precision)
+                elif clean_decode is not None:      # the family's decoder applies an adapter package to the base
+                    dec_rel = dec(str(source), str(fixtures), precision, adapter_dir=str(exported))
                 else:
-                    dec_rel = _clean_decode(str(source), str(fixtures), precision, package=str(exported), package_kind=kind)
+                    dec_rel = dec(str(source), str(fixtures), precision, package=str(exported), package_kind=kind)
                 dp = compare_decodes(dec_src, dec_rel, precision)
                 problems += dp
                 decode = {"fixtures": len(dec_src), "identical_to_pre_export": not dp}
                 if base_null:
-                    dec_base = _clean_decode(str(source), str(fixtures), precision)
+                    dec_base = dec(str(source), str(fixtures), precision)
                     n = sum(1 for k, v in dec_src.items() if dec_base.get(k, {}).get("token_ids") != v["token_ids"])
                     decode["differs_from_base"] = n
                     if n == 0:

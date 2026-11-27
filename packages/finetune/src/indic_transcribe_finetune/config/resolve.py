@@ -14,7 +14,9 @@ from ..errors import ConfigError
 
 ALLOWED_TOP = {"run", "runtime", "base_model", "regime", "preset", "recipe", "recipe_table", "data",
                "flex", "tokenizer", "adapter", "lora", "optim", "train", "spec_augment", "trainer",
-               "model_overrides", "security", "logging", "cluster", "_meta"}
+               "model_overrides", "security", "logging", "cluster", "_meta", "realtime"}
+#: families whose regime / preset / recipe groups live in ``configs/<family>/<group>/`` instead of the shared groups
+FAMILY_GROUPS = ("realtime",)
 #: unknown key contains <word> -> what the user was probably looking for
 _KEY_HINTS = {
     "batch": "The micro-batch is set by the preset: preset.max_cuts (examples per batch), preset.batch_duration (seconds of "
@@ -35,18 +37,20 @@ def _cfg_dir() -> Path:
     return Path(str(resources.files("indic_transcribe_finetune") / "configs"))
 
 
-def _group(group: str, name: str) -> DictConfig:
-    p = _cfg_dir() / group / f"{name}.yaml"
+def _group(group: str, name: str, family: str | None = None) -> DictConfig:
+    d = _cfg_dir() / family / group if family in FAMILY_GROUPS else _cfg_dir() / group
+    p = d / f"{name}.yaml"
     if not p.is_file():
-        avail = sorted(x.stem for x in (_cfg_dir() / group).glob("*.yaml"))
-        raise ConfigError(f"unknown {group} {name!r}; available: {avail}")
+        avail = sorted(x.stem for x in d.glob("*.yaml"))
+        raise ConfigError(f"unknown {group} {name!r}{f' for base model {family}' if family in FAMILY_GROUPS else ''}; available: {avail}")
     return OmegaConf.load(p)
 
 
 def load_config(base: str, regime: str, preset: str, recipe: str = "mid", cluster: str | None = None,
                 files: Iterable[str | Path] = (), sets: Iterable[str] = ()) -> DictConfig:
-    parts = [OmegaConf.load(_cfg_dir() / "config.yaml"), _group("base_model", base), _group("regime", regime),
-             _group("preset", preset), _group("recipe", recipe)]
+    base_cfg = _group("base_model", base)
+    parts = [OmegaConf.load(_cfg_dir() / "config.yaml"), base_cfg, _group("regime", regime, base),
+             _group("preset", preset, base), _group("recipe", recipe, base)]
     if cluster:
         parts.append(_group("cluster", cluster))
     parts += [OmegaConf.load(f) for f in files]
@@ -58,7 +62,13 @@ def load_config(base: str, regime: str, preset: str, recipe: str = "mid", cluste
     unknown = sorted(set(cfg.keys()) - ALLOWED_TOP)
     if unknown:
         raise ConfigError(f"unknown top-level config keys {unknown}; allowed: {sorted(ALLOWED_TOP)}")
-    bad = _unknown_nested(OmegaConf.load(_cfg_dir() / "config.yaml"), cfg)
+    defaults = OmegaConf.load(_cfg_dir() / "config.yaml")
+    for k in FAMILY_GROUPS:            # a family's own section is declared by its base_model file
+        if k in base_cfg:
+            defaults[k] = base_cfg[k]
+        elif k in cfg:
+            raise ConfigError(f"config section {k!r} only applies to base model {k!r}, not {base!r}")
+    bad = _unknown_nested(defaults, cfg)
     if bad:
         hints = sorted({h for k in bad for word, h in _KEY_HINTS.items() if word in k})
         raise ConfigError(f"unknown config key(s) {bad} (a typo would be silently ignored); see docs/finetune/configuration.md"

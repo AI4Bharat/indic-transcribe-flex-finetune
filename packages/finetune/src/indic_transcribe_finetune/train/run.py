@@ -169,6 +169,9 @@ def restore_run_dir(ctx: RunContext, keep: dict) -> None:
 
 
 def build_model(ctx: RunContext, trainer):
+    if ctx.cfg.base_model.family == "realtime":
+        from ..realtime.train import build_model as build_realtime
+        return build_realtime(ctx, trainer)
     from nemo.collections.asr.models import EncDecMultiTaskModel
 
     from ..compat.patches import set_max_token_len

@@ -47,6 +47,17 @@ class ExportError(ItfError):
 def _model_card(kind: str, info: ModelInfo, family: str, unverified: bool) -> str:
     warn = ("\n> **UNVERIFIED**: licence closure or publish gates incomplete. Do not present as certified.\n"
             if unverified else "")
+    if family == "realtime":
+        return f"""# Indic-Transcribe Realtime ({kind})
+{warn}
+Fine-tuned from the released Indic-Transcribe Realtime model (cache-aware FastConformer, hybrid RNNT + CTC,
+27 per-language vocabularies of 256). Load with `itf` / NeMo plus the `indic_transcribe_rt_shim` overlay.
+
+- base `.nemo` sha256: `{info.sha256}`
+- tokenizer hash: `{info.tokenizer_hash}`; prompt schema hash: `{info.prompt_schema_hash}`
+- licences: see `NOTICE` and `LICENSES/` (Indic Open Model License for weights; NVIDIA nemotron-3.5-asr-streaming-0.6b
+  OpenMDW-1.1 notice and agreement). `MODEL_PROVENANCE.json` records the lineage and hashes.
+"""
     return f"""# Indic-Transcribe {family} ({kind})
 {warn}
 Fine-tuned from the released Indic-Transcribe {family} model (NeMo Canary AED, vocabulary {info.vocab_size}).
@@ -134,20 +145,29 @@ def split_adapter_state(state: dict) -> tuple[dict, dict]:
 
 def export_adapter(base_nemo: str | Path, out_dir: str | Path, state: dict, *, family: str,
                    revision: str | None = None, adapter_cfg: dict | None = None, license_dir=None,
-                   allow_missing_licenses=False, run: dict | None = None, info: ModelInfo | None = None) -> dict:
-    """Adapter tensors only (names containing ``adapter``). Refuses an empty adapter set."""
+                   allow_missing_licenses=False, run: dict | None = None, info: ModelInfo | None = None,
+                   target_rows: dict | None = None) -> dict:
+    """Adapter tensors only (names containing ``adapter``). Refuses an empty adapter set.
+
+    ``target_rows`` (realtime, language-gated regime): the trained output rows of the gate languages, written to
+    ``target_rows.safetensors`` so the package does not silently fall back to the base rows."""
     out = Path(out_dir)
     info = info or inspect_nemo(base_nemo, family=family)
     ad, _ = split_adapter_state(state)
+    if family == "realtime":      # only the injected adapter tensors: the name test above is too loose to rely on
+        ad = {k: v for k, v in ad.items() if ".adapter_layer." in k}
     if not ad:
         raise ExportError("no adapter parameters in the state dict (names containing 'adapter'): nothing to export; "
                           "was the run trained with regime adapter_linear?")
     out.mkdir(parents=True, exist_ok=True)
-    closure = prov.copy_licenses(license_dir, out, allow_missing_licenses)
+    closure = prov.copy_licenses(license_dir, out, allow_missing_licenses, family=family)
     sio.save_state(out / "adapter_model.safetensors", ad, metadata={"format": "pt", "family": family})
-    (out / "adapter_config.json").write_text(json.dumps(
-        {"adapter_type": "linear", **(adapter_cfg or {}), "n_tensors": len(ad), "tensor_names": sorted(ad)},
-        indent=2, sort_keys=True))
+    acfg = {"adapter_type": "linear", **(adapter_cfg or {}), "n_tensors": len(ad), "tensor_names": sorted(ad)}
+    if target_rows:
+        sio.save_state(out / "target_rows.safetensors", target_rows, metadata={"format": "pt", "family": family})
+        acfg["target_rows"] = {"languages": list((adapter_cfg or {}).get("gate_languages") or []),
+                               "tensor_names": sorted(target_rows)}
+    (out / "adapter_config.json").write_text(json.dumps(acfg, indent=2, sort_keys=True))
     (out / "base_model.json").write_text(json.dumps(_base_record(info, family, revision), indent=2, sort_keys=True))
     (out / "README.md").write_text(_model_card("adapter-only", info, family, closure["closure"] != "complete") +
                                    "\nApply on top of the base `.nemo` identified in `base_model.json`.\n", encoding="utf-8")

@@ -13,12 +13,16 @@ from indic_transcribe_contracts.hub import ModelFetchError
 
 from .errors import ItfError
 
-#: Single-model repositories set this to "core" or "flex" (written by the generator); it becomes the default of every
+#: Single-model repositories set this to their model family (written by the generator); it becomes the default of every
 #: `--base` / `--family` / `--model` option. In the repository it is None and those options are required.
 DEFAULT_FAMILY = "flex"
+FAMILIES = ["core", "flex"]
 
 
 _MODEL_HELP = "path to a .nemo, `core` / `flex`, or `hf:bodhan-ai/indic-transcribe-core|flex` (downloaded + sha256-verified)"
+
+
+_EVAL_FAMILY_HELP = "refuse manifest languages / modes this model family does not have (e.g. itn rows for core)"
 
 
 def _model_opt(p, what, flag="--model", dest="model"):
@@ -28,8 +32,18 @@ def _model_opt(p, what, flag="--model", dest="model"):
 
 def _resolve(spec):
     """A --model value to a local .nemo path: `core` / `flex` / `hf:...` are fetched from the Hub, a path passes through."""
-    from indic_transcribe_contracts.hub import resolve_model
-    return resolve_model(spec)
+    from indic_transcribe_contracts.hub import parse_model_spec, resolve_model
+    try:
+        return resolve_model(spec)
+    except ModelFetchError as e:
+        raise
+
+
+def _family_of(model_path, given=None):
+    """Family for commands that take a model: the explicit one, the repository default, else read from the .nemo."""
+    if given or DEFAULT_FAMILY:
+        return given or DEFAULT_FAMILY
+    return None
 
 
 def cmd_fetch_model(a):
@@ -42,7 +56,7 @@ def cmd_fetch_model(a):
 
 
 def _add_cfg_args(p):
-    p.add_argument("--base", default=DEFAULT_FAMILY, required=DEFAULT_FAMILY is None, choices=["core", "flex"])
+    p.add_argument("--base", default=DEFAULT_FAMILY, required=DEFAULT_FAMILY is None, choices=FAMILIES)
     p.add_argument("--regime", required=True)
     p.add_argument("--preset", required=True)
     p.add_argument("--recipe", default="mid")
@@ -128,7 +142,7 @@ def cmd_gate(a):
                 fam = json.loads(Path(a.attestation).read_text()).get("model_family")
             except (OSError, ValueError):
                 fam = None
-        info = inspect_nemo(_resolve(a.model), family=fam if fam in ("core", "flex") else "flex")
+        info = inspect_nemo(_resolve(a.model), family=fam if fam in FAMILIES else "flex")
         tok, prompt = info.tokenizer_hash, info.prompt_schema_hash
     g = check_gate(OmegaConf.create({"attestation_path": a.attestation, "max_age_hours": a.max_age_hours,
                                      "required": False, "override_unverified": True, "manifest_files": files}),
@@ -151,7 +165,7 @@ def cmd_doctor(a):
     print(f"nemo: {v}")
     if a.model:
         a.model = _resolve(a.model)
-        fams = [a.family] if a.family else ["core", "flex"]
+        fams = [a.family] if a.family else ([_family_of(a.model)] if _family_of(a.model) else ["core", "flex"])
         info = None
         for fam in fams:                      # no --family: report the family whose tokenizer lock the model matches
             info = inspect_nemo(a.model, family=fam)
@@ -210,6 +224,9 @@ def _run_manifest_gate(run_dir, st: dict) -> dict:
     from . import run_manifest as rm
     from .adapters import contracts
     p = Path(run_dir) / rm.FILES["manifest"]
+    if not p.exists() and st.get("contract_valid") is None:
+        return {"state": "insufficient_evidence", "reasons": ["the run directory has no validated run_manifest.json "
+                                                              "(the run was prepared but never started by `itf train`)"]}
     try:
         doc = json.loads(p.read_text())
     except (OSError, ValueError) as e:
@@ -311,14 +328,17 @@ def cmd_certify(a):
     bad = [l for l in a.retained_lang + a.target_lang if l not in contracts.languages(a.family)]
     if bad:
         raise ConfigError(f"not a language of the {a.family} model: {bad}; known: {' '.join(contracts.languages(a.family))}")
-    expected = [(l, m) for l in a.retained_lang for m in contracts.model_modes(a.family)] or None
-    res = certify(base, ft, safety_metrics(base), safety_metrics(ft), cfg, family=a.family,
-                  flex_modes_unverified=flex_unverified, expected_cells=expected)
+    gate_files = list(a.gate_file)
+    res = None
+    if res is None:
+        expected = [(l, m) for l in a.retained_lang for m in contracts.model_modes(a.family)] or None
+        res = certify(base, ft, safety_metrics(base), safety_metrics(ft), cfg, family=a.family,
+                      flex_modes_unverified=flex_unverified, expected_cells=expected)
     gates.update(res["gates"])            # computed here; a gate file can only add the gates certify cannot compute
     export_sha = _bind_export(a, st, gates) if a.export else None
     from .guards.publish import bind_supplied
     try:
-        for g in a.gate_file:
+        for g in gate_files:
             merge_supplied(gates, bind_supplied(load_gate_file(g), export_sha, st.get("run_id")))
     except (GateFileError, OSError) as e:
         raise ConfigError(str(e)) from e
@@ -405,8 +425,10 @@ def cmd_parity(a):
     from .export.parity import parity_report
     a.source = _resolve(a.source)
     spec = json.loads(Path(a.adapter_spec).read_text()) if a.adapter_spec else None
-    rep = parity_report(a.source, a.exported, a.kind, a.family, a.fixtures, a.precision,
-                        source_weights=a.source_weights, adapter_spec=spec, base_null=not a.no_base_null)
+    rep = None
+    if rep is None:
+        rep = parity_report(a.source, a.exported, a.kind, a.family, a.fixtures, a.precision,
+                            source_weights=a.source_weights, adapter_spec=spec, base_null=not a.no_base_null)
     print(json.dumps(rep, indent=2))
     if a.gate_out:
         from .guards.publish import write_gate_file
@@ -414,6 +436,8 @@ def cmd_parity(a):
         from .export.provenance import export_subject
         write_gate_file(a.gate_out, {"export_roundtrip": g, "tokenizer_parity": g}, subject=export_subject(a.exported))
     return {"pass": 0, "insufficient_evidence": 2}.get(rep["state"], 1)
+
+
 
 
 def cmd_scan(a):
@@ -456,14 +480,14 @@ def main(argv=None) -> int:
     p = sub.add_parser("data-gate", help="verify a data-gate attestation")
     p.add_argument("attestation")
     p.add_argument("--max-age-hours", type=float, default=168)
-    p.add_argument("--family", choices=["core", "flex"], default=DEFAULT_FAMILY, help="the attestation must be for this model family")
+    p.add_argument("--family", choices=FAMILIES, default=DEFAULT_FAMILY, help="the attestation must be for this model family")
     p.add_argument("--model", default=None, help="also compare the attested tokenizer / prompt-schema hashes with this model: " + _MODEL_HELP)
     p.add_argument("--manifest", action="append", default=[], metavar="SPLIT=PATH",
                    help="also re-hash this manifest against the attested split hash (train=..., dev=...); repeatable")
     p.set_defaults(fn=cmd_gate)
     p = sub.add_parser("doctor")
     p.add_argument("--model", default=None, help=_MODEL_HELP)
-    p.add_argument("--family", choices=["core", "flex"], default=None,
+    p.add_argument("--family", choices=FAMILIES, default=None,
                    help="inspect against this contract family (default: whichever tokenizer lock the model matches)")
     p.add_argument("--allow-untested", action="store_true")
     p.set_defaults(fn=cmd_doctor)
@@ -472,8 +496,6 @@ def main(argv=None) -> int:
     p = sub.add_parser("eval", help="transcribe a manifest with a .nemo; WER/CER/safety/RTFx report")
     _model_opt(p, "model to evaluate")
     p.add_argument("--manifest", required=True)
-    p.add_argument("--family", choices=["core", "flex"], default=DEFAULT_FAMILY,
-                   help="refuse manifest languages / modes this model family does not have (e.g. itn rows for core)")
     p.add_argument("--out", required=True)
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto",
@@ -481,11 +503,12 @@ def main(argv=None) -> int:
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--ruler-status", default="unspecified", help="e.g. 'TEST split, nothing selected on it'")
     p.add_argument("--allow-untested", action="store_true")
+    p.add_argument("--family", choices=FAMILIES, default=DEFAULT_FAMILY, help=_EVAL_FAMILY_HELP)
     p.set_defaults(fn=cmd_eval)
     p = sub.add_parser("certify", help="forgetting certification + publish-state JSON (exit 0 only on pass)")
     p.add_argument("--base-results", required=True, help="utterances.jsonl from `itf eval` of the base model")
     p.add_argument("--ft-results", required=True, help="utterances.jsonl from `itf eval` of the fine-tuned model")
-    p.add_argument("--family", choices=["core", "flex"], default=DEFAULT_FAMILY, required=DEFAULT_FAMILY is None)
+    p.add_argument("--family", choices=FAMILIES, default=DEFAULT_FAMILY, required=DEFAULT_FAMILY is None)
     p.add_argument("--target-lang", action="append", default=[])
     p.add_argument("--new-language", action="store_true")
     p.add_argument("--retained-lang", action="append", default=[],
@@ -509,7 +532,7 @@ def main(argv=None) -> int:
     p.add_argument("--run-dir", required=True)
     p.add_argument("--scores", required=True, help="JSON {checkpoint filename: selection score (lower better)}")
     _model_opt(p, "base .nemo (tokenizer/prompt identity)")
-    p.add_argument("--family", choices=["core", "flex"], default=DEFAULT_FAMILY, required=DEFAULT_FAMILY is None)
+    p.add_argument("--family", choices=FAMILIES, default=DEFAULT_FAMILY, required=DEFAULT_FAMILY is None)
     p.add_argument("--out", required=True)
     p.add_argument("--k", type=int, default=5)
     p.add_argument("--min-step-separation", type=int, default=200)
@@ -520,7 +543,7 @@ def main(argv=None) -> int:
     p.add_argument("--weights", default=None, help="Lightning .ckpt or averaged state file (default with --run-dir: the run's last checkpoint)")
     p.add_argument("--run-dir", default=None, help="REQUIRED (unless --weights --no-provenance): training run dir; pins revision, adapter spec, flags, publish state; refuses a mismatched base")
     p.add_argument("--no-provenance", action="store_true", help="export a bare --weights file without a run dir; stamps the export UNVERIFIED")
-    p.add_argument("--family", choices=["core", "flex"], default=DEFAULT_FAMILY, required=DEFAULT_FAMILY is None)
+    p.add_argument("--family", choices=FAMILIES, default=DEFAULT_FAMILY, required=DEFAULT_FAMILY is None)
     p.add_argument("--revision", default=None)
     p.add_argument("--license-dir", default=None, help="default: the licence texts packaged with itf (licenses/)")
     p.add_argument("--allow-missing-licenses", action="store_true")
@@ -535,7 +558,7 @@ def main(argv=None) -> int:
                         "resolved_config.yaml of the run dir the checkpoint is in)")
     p.add_argument("--exported", required=True)
     p.add_argument("--kind", choices=["nemo", "safetensors", "adapter"], required=True)
-    p.add_argument("--family", choices=["core", "flex"], default=DEFAULT_FAMILY, required=DEFAULT_FAMILY is None)
+    p.add_argument("--family", choices=FAMILIES, default=DEFAULT_FAMILY, required=DEFAULT_FAMILY is None)
     p.add_argument("--fixtures", default=None, help="JSONL of >=20 parity fixtures: decode parity for every --kind (needs NeMo; uses a GPU when present)")
     p.add_argument("--no-base-null", action="store_true",
                    help="skip the extra decode of the untouched base (it reports how many fixtures the fine-tune changes at all)")

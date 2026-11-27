@@ -58,9 +58,15 @@ def inject(model, spec: dict) -> int:
     if "decoder" in spec["locations"]:
         h = model.cfg.transf_decoder.config_dict.hidden_size
         targets += [(l, h) for l in model.transf_decoder._decoder.layers]
+    hook, gate = _hook, None
+    if spec.get("gate_languages"):      # realtime: adapters act only on rows of these languages
+        from ..realtime.gated import LanguageGate, gated_hook
+        hook, gate = gated_hook, LanguageGate(model, list(spec["gate_languages"]))
     for layer, d in targets:
         layer.itf_adapters = nn.ModuleDict({"adapter_layer": _make_adapter(d, dim, norm, drop)})
-        layer.register_forward_hook(_hook)
+        if gate is not None:
+            layer.__dict__["_itf_gate"] = [gate]
+        layer.register_forward_hook(hook)
         n += 1
     model._itf_adapters_injected = True
     return n
@@ -70,6 +76,8 @@ def add_adapters(model, acfg) -> int:
     from omegaconf import OmegaConf, open_dict
     spec = {"dim": int(acfg.dim), "norm": str(acfg.norm), "dropout": float(acfg.dropout),
             "locations": list(acfg.locations)}
+    if acfg.get("gate_languages"):
+        spec["gate_languages"] = list(acfg.gate_languages)
     n = inject(model, spec)
     with open_dict(model.cfg):
         model.cfg[SECTION] = OmegaConf.create(spec)
@@ -78,9 +86,10 @@ def add_adapters(model, acfg) -> int:
     return n
 
 
-def apply_init_patch():
-    """Wrap ``EncDecMultiTaskModel.__init__`` so configs carrying ``itf_adapters`` rebuild their adapters."""
-    from nemo.collections.asr.models import EncDecMultiTaskModel as M
+def apply_init_patch(M=None):
+    """Wrap ``M.__init__`` (default ``EncDecMultiTaskModel``) so configs carrying ``itf_adapters`` rebuild their adapters."""
+    if M is None:
+        from nemo.collections.asr.models import EncDecMultiTaskModel as M
     if getattr(M.__init__, "__itf_patched__", False):
         return
     orig = M.__init__

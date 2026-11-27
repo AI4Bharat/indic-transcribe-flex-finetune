@@ -20,8 +20,11 @@ except Exception:  # noqa: BLE001
 
 SOURCE = "contracts" if _c is not None else "fallback"
 CONTRACT_VERSION = getattr(_c, "CONTRACT_VERSION", "itcontracts/1.0")
-CONTRACTS_DEPENDENCY = getattr(_c, "CONTRACTS_DEPENDENCY", "indic-transcribe-contracts==1.0.3")
-FAMILIES = ("core", "flex")
+CONTRACTS_DEPENDENCY = getattr(_c, "CONTRACTS_DEPENDENCY", "indic-transcribe-contracts==1.0.4")
+FAMILIES = ("core", "flex", "realtime")
+#: families whose identity (languages, tokenizer lock, hashes) is served by ``realtime/registry.py``, which itself
+#: reads the contracts package (1.0.4 or newer)
+LOCAL_FAMILIES = ("realtime",)
 
 SPL_FILE = "tokenizer_spl_tokens.model"
 MULTI_FILE = "tokenizer_multilingual.model"
@@ -34,7 +37,18 @@ _FB_MODES = {"native": (False, False), "itn": (True, False), "romanized": (False
 _FB_MODEL_MODES = {"core": ("native",), "flex": ("native", "itn", "romanized")}
 
 
+def role_files(family: str) -> dict[str, str]:
+    """tokenizer.langs sub-tokenizer name in the .nemo config -> contract file name, per family."""
+    if family in LOCAL_FAMILIES:
+        from ..realtime import registry
+        return dict(registry.ROLE_FILES)
+    return dict(ROLE_FILES)
+
+
 def languages(family: str = "flex") -> tuple[str, ...]:
+    if family in LOCAL_FAMILIES:
+        from ..realtime import registry
+        return registry.LANGUAGES
     if _c is not None:
         return tuple(_c.languages_for(family))
     return _FB_FLEX_LANGS
@@ -53,6 +67,8 @@ def language_code_hint(code: str) -> str | None:
 
 
 def model_modes(family: str) -> tuple[str, ...]:
+    if family in LOCAL_FAMILIES:
+        return ("native",)
     return tuple(_c.modes_for(family)) if _c is not None else _FB_MODEL_MODES[family]
 
 
@@ -77,6 +93,9 @@ def mode_name_from_flags(itn: bool, romanized: bool) -> str:
 
 
 def prompt_schema_hash(family: str) -> str:
+    if family in LOCAL_FAMILIES:
+        from ..realtime import registry
+        return registry.prompt_schema_hash()
     if _c is not None:
         return _c.prompt_schema_hash(family)
     payload = {"model": family, "modes": {m: list(_FB_MODES[m]) for m in _FB_MODEL_MODES[family]}}
@@ -96,6 +115,9 @@ def tokenizer_identity(family: str, file_sha256: Mapping[str, str]) -> tuple[str
     Files equal to the contract (HF) lock, or to the released-.nemo table, count as matching; either way the
     reported hash is then the contract's canonical ``tokenizer_hash(family)``.
     """
+    if family in LOCAL_FAMILIES:
+        from ..realtime import registry
+        return registry.tokenizer_identity(file_sha256)
     problems = []
     if _c is not None:
         from indic_transcribe_contracts import tokenizer_lock as tl
@@ -118,6 +140,9 @@ def tokenizer_identity(family: str, file_sha256: Mapping[str, str]) -> tuple[str
 
 
 def locked_tokenizer_hash(family: str) -> str | None:
+    if family in LOCAL_FAMILIES:
+        from ..realtime import registry
+        return registry.locked_tokenizer_hash()
     return _c.tokenizer_hash(family) if _c is not None else None
 
 

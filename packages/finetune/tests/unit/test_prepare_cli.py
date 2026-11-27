@@ -143,6 +143,10 @@ def as_rank(monkeypatch):
 def _family():
     from importlib import resources
     cfgs = resources.files("indic_transcribe_finetune") / "configs" / "base_model"
+    if not (cfgs / "core.yaml").is_file() and not (cfgs / "flex.yaml").is_file():
+        # the realtime repository ships neither Canary model: these Core/Flex tests skip there for exactly that cause
+        # (its own copies of the guards are in test_realtime_entry_paths.py)
+        pytest.skip("base models 'core' and 'flex' are not part of this single-model repository")
     return "core" if (cfgs / "core.yaml").is_file() else "flex"      # single-model repositories ship one of them
 
 

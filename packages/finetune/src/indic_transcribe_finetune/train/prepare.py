@@ -209,7 +209,11 @@ def prepare_run(cfg: DictConfig, model_path: str | None = None, world_size: int 
     if not gate.verified:
         flags.append("data_gate_unverified")
         warnings += [f"gate: {r}" for r in gate.reasons]
-    model_cfg = derive_train_cfg(info.model_config, compute_model_overrides(cfg))
+    if cfg.base_model.family == "realtime":
+        from ..realtime.config import derive_train_cfg as derive_realtime
+        model_cfg = derive_realtime(info.model_config, cfg)
+    else:
+        model_cfg = derive_train_cfg(info.model_config, compute_model_overrides(cfg))
 
     run_dir = Path(cfg.run.output_dir) / cfg.run.name
     # world size: an explicit value (`itf train --launch` passes what its launcher will start), else the launcher's
@@ -305,7 +309,7 @@ def output_modes(cfg) -> list[str]:
     share = [m for m, v in (cfg.data.get("mode_share") or {}).items() if v]
     if share:
         return share
-    return ["native"] if cfg.base_model.family == "core" else list(contracts.model_modes("flex"))
+    return list(contracts.model_modes(cfg.base_model.family))
 
 
 def write_contract_manifest(ctx: RunContext, runtime: dict, gate, finalise: bool = False) -> list[str]:

@@ -26,12 +26,13 @@ def apply(allow_untested: bool = False, flags=cap.FLAGS, canonical=cap.CANONICAL
             APPLIERS[name]()
         except Exception as e:  # noqa: BLE001
             errors[name] = f"{type(e).__name__}: {e}"
-    try:
-        from ..models import itf_adapters
-        itf_adapters.apply_init_patch()
-    except Exception as e:  # noqa: BLE001
-        errors['itf_adapters'] = f"{type(e).__name__}: {e}"
-    probes = cap.run_probes()
+    if "multisoftmax_overlay" not in flags:      # the realtime applier patches its own model class
+        try:
+            from ..models import itf_adapters
+            itf_adapters.apply_init_patch()
+        except Exception as e:  # noqa: BLE001
+            errors['itf_adapters'] = f"{type(e).__name__}: {e}"
+    probes = cap.run_probes(flags)
     for name, err in errors.items():
         probes[name] = cap.ProbeResult(name, False, f"patch failed: {err}")
     report = cap.RuntimeReport(version, status, probes)

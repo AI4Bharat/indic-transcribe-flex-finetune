@@ -33,6 +33,32 @@ superseded here: see LICENSES/. Whether your intended use is permitted by both i
 """
 
 
+#: Realtime. The model weights are distributed under the Indic Open Model License, the same licence and the same verbatim
+#: text as the Core and Flex models (the text is generic: it covers the models named in each model card). The upstream base
+#: model is NVIDIA nemotron-3.5-asr-streaming-0.6b under OpenMDW-1.1, which requires every distribution to retain a copy of
+#: the agreement and all copyright and origin notices; that text is shipped in ``licenses/`` byte-identical to
+#: ``1.1/LICENSE.OpenMDW-1.1`` of github.com/OpenMDW/openmdw at commit 2a0fbf70, and is used whenever the exporter's licence
+#: directory does not carry it. The two texts are separate notices; neither is merged into or supersedes the other.
+REALTIME_REQUIRED_LICENSES = ("INDIC_OPEN_MODEL_LICENSE.txt", "OPENMDW_1.1.txt")
+REALTIME_APPROVED_LICENSE_SHA256: dict[str, frozenset] = {
+    "INDIC_OPEN_MODEL_LICENSE.txt": APPROVED_LICENSE_SHA256["INDIC_OPEN_MODEL_LICENSE.txt"],
+    "OPENMDW_1.1.txt": frozenset({"2ab44b68365473c112f5092211a38f231cb23e50de68b75a13369adbd76a74df"}),
+}
+#: realtime texts taken from the packaged directory when the exporter's licence directory lacks them
+REALTIME_PACKAGED_FALLBACK = ("OPENMDW_1.1.txt",)
+REALTIME_NOTICE_TEXT = """This package contains a model derived from the Indic-Transcribe Realtime release, which is itself a
+derivative of NVIDIA nemotron-3.5-asr-streaming-0.6b (https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b),
+released by NVIDIA under OpenMDW-1.1 (https://openmdw.ai/license/1-1/). Modifications: training and fine-tuning for
+Indic languages with per-language output vocabularies.
+
+Model weights in this package are distributed under the Indic Open Model License. OpenMDW-1.1 requires that a copy of
+the agreement and all copyright and origin notices are retained with any distribution of the model materials; the
+NVIDIA notice above is a separate notice and does not replace the Indic Open Model License. Neither licence text has
+been merged, edited or superseded here: see LICENSES/. Whether your intended use is permitted by both is your
+responsibility.
+"""
+
+
 class LicenseClosureError(ItfError):
     pass
 
@@ -42,15 +68,20 @@ def sha256_bytes(b: bytes) -> str:
 
 
 def copy_licenses(license_dir: str | Path | None, out_dir: Path, allow_missing: bool = False,
-                  approved: dict | None = None) -> dict:
+                  approved: dict | None = None, family: str | None = None) -> dict:
     """Copy the two required texts into ``out_dir/LICENSES`` and write NOTICE. Returns the closure record."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "NOTICE").write_text(NOTICE_TEXT, encoding="utf-8")
-    approved = APPROVED_LICENSE_SHA256 if approved is None else approved
-    rec = {"required": list(REQUIRED_LICENSES), "files": {}, "missing": [], "unapproved": [], "closure": "complete"}
+    realtime = family == "realtime"
+    required = REALTIME_REQUIRED_LICENSES if realtime else REQUIRED_LICENSES
+    (out_dir / "NOTICE").write_text(REALTIME_NOTICE_TEXT if realtime else NOTICE_TEXT, encoding="utf-8")
+    if approved is None:
+        approved = REALTIME_APPROVED_LICENSE_SHA256 if realtime else APPROVED_LICENSE_SHA256
+    rec = {"required": list(required), "files": {}, "missing": [], "unapproved": [], "closure": "complete"}
     src = Path(license_dir) if license_dir else None   # None: caller decides (CLI defaults to PACKAGED_LICENSE_DIR)
-    for name in REQUIRED_LICENSES:
+    for name in required:
         p = src / name if src else None
+        if realtime and name in REALTIME_PACKAGED_FALLBACK and (p is None or not p.is_file()):
+            p = PACKAGED_LICENSE_DIR / name
         if p is None or not p.is_file() or p.stat().st_size == 0:
             rec["missing"].append(name)
             continue

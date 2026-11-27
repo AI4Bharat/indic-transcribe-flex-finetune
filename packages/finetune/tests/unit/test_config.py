@@ -146,11 +146,13 @@ def test_redaction_changes_nothing_in_any_shipped_config():
     from importlib import resources
     from indic_transcribe_finetune.config.resolve import to_plain
     root = resources.files("indic_transcribe_finetune") / "configs"
+    from indic_transcribe_finetune.config.resolve import FAMILY_GROUPS
     names = lambda g: sorted(p.name[:-5] for p in (root / g).iterdir() if p.name.endswith(".yaml"))  # noqa: E731
     n = 0
     for base in names("base_model"):
-        for regime in names("regime"):
-            for preset in names("preset"):
+        grp = f"{base}/" if base in FAMILY_GROUPS else ""     # the realtime model has its own regime / preset groups
+        for regime in names(grp + "regime"):
+            for preset in names(grp + "preset"):
                 for cluster in [None] + names("cluster"):
                     cfg = load_config(base, regime, preset, cluster=cluster, sets=[
                         "run.name=r", "data.manifest_filepath=t.json", "model_overrides.train_ds.pretokenize=true"])

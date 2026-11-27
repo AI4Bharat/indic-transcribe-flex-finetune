@@ -197,7 +197,14 @@ def apply_casefold_validation_wer():
     wer.edit_distance = _mark(edit_distance)
 
 
+# 6. multisoftmax_overlay (realtime family) ----------------------------------------------
+def apply_multisoftmax_overlay():
+    from .realtime import apply_overlay
+    apply_overlay()
+
+
 APPLIERS = {
+    "multisoftmax_overlay": apply_multisoftmax_overlay,
     "aggregate_tokenizer": apply_aggregate_tokenizer,
     "romanized_prompt_slot": apply_romanized_prompt_slot,
     "lang_fallback": apply_lang_fallback,

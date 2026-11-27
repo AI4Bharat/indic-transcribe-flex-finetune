@@ -39,7 +39,7 @@ class RuntimeReport:
     probes: dict[str, ProbeResult] = field(default_factory=dict)
 
     def flags(self) -> dict[str, bool]:
-        return {k: self.probes[k].ok for k in FLAGS if k in self.probes}
+        return {k: v.ok for k, v in self.probes.items()}
 
 
 def installed_nemo_version() -> str | None:
@@ -115,9 +115,17 @@ def _probe_casefold() -> ProbeResult:
     return ProbeResult("casefold_validation_wer", ok, "" if ok else "edit_distance is case-sensitive")
 
 
-def run_probes() -> dict[str, ProbeResult]:
+def _probe_multisoftmax_overlay() -> ProbeResult:
+    from .realtime import probe_overlay
+    problems = probe_overlay()
+    return ProbeResult("multisoftmax_overlay", not problems, "; ".join(problems))
+
+
+def run_probes(names=FLAGS) -> dict[str, ProbeResult]:
+    """Probe the capabilities in ``names`` (default: the Core/Flex set)."""
     probes = {}
     fns = {
+        "multisoftmax_overlay": _probe_multisoftmax_overlay,
         "aggregate_tokenizer": _probe_aggregate_tokenizer,
         "romanized_prompt_slot": _probe_romanized,
         "lang_fallback": lambda: _marker("nemo.collections.common.data.lhotse.dataloader", "tokenize", "lang_fallback"),
@@ -126,7 +134,11 @@ def run_probes() -> dict[str, ProbeResult]:
             "PromptedAudioToTextLhotseDataset", "max_token_len_filter"),
         "casefold_validation_wer": _probe_casefold,
     }
-    for name, fn in fns.items():
+    for name in names:
+        fn = fns.get(name)
+        if fn is None:
+            probes[name] = ProbeResult(name, False, "unknown capability")
+            continue
         try:
             probes[name] = fn()
         except Exception as e:  # noqa: BLE001  (probe failure == capability absent)

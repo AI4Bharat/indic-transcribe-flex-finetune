@@ -99,15 +99,16 @@ def _find_key(cfg: Any, key: str):
     return None
 
 
-def _tokenizer_files(tf, members, tok_cfg) -> dict:
+def _tokenizer_files(tf, members, tok_cfg, role_files=None) -> dict:
     """Map contract tokenizer file names to sha256 using tokenizer.langs -> archive members."""
+    role_files = contracts.ROLE_FILES if role_files is None else role_files
     by_norm = {}
     for m in members:
         if m.isfile():
             by_norm.setdefault(_norm(m.name), []).append(m)
             by_norm.setdefault(Path(m.name).name, []).append(m)
     out = {}
-    for role, fname in contracts.ROLE_FILES.items():
+    for role, fname in role_files.items():
         spec = (tok_cfg.get("langs") or {}).get(role) or {}
         ref = next((str(spec[k]) for k in ("model_path", "dir") if spec.get(k)), None)
         if ref:
@@ -138,12 +139,13 @@ def inspect_nemo(path: str | Path, family: str = "flex", compute_sha256: bool = 
         cfg = OmegaConf.to_container(OmegaConf.create(tf.extractfile(cfg_m).read().decode("utf-8")),
                                      resolve=False)
         tok = cfg.get("tokenizer", {}) or {}
-        tok_files = _tokenizer_files(tf, members, tok)
+        tok_files = _tokenizer_files(tf, members, tok, contracts.role_files(family))
         sizes = {m.name: m.size for m in members if m.isfile()}
     tok_hash, tok_problems = contracts.tokenizer_identity(family, tok_files)
     langs = sorted((tok.get("langs") or {}).keys())
     tcls = _find_key(tok, "_target_") or _find_key(tok, "type")
-    vocab = _find_key(cfg.get("head", {}), "num_classes")
+    # realtime: the RNNT joint's class count (27 languages x 256; the shared blank is not counted)
+    vocab = _find_key(cfg.get("joint" if family in contracts.LOCAL_FAMILIES else "head", {}), "num_classes")
     pf = cfg.get("prompt_format")
     return ModelInfo(
         path=str(path), sha256=sha256_file(path) if compute_sha256 else "",
@@ -169,7 +171,7 @@ def validate_model(info: ModelInfo, base: DictConfig) -> list[str]:
         warns.append("model sha256 not pinned (allow_unpinned): run will be stamped model_unverified")
     else:
         errs.append("base_model.sha256 is not set; pin the release hash or set base_model.allow_unpinned=true")
-    if not base.get("revision") and not base.get("allow_unpinned"):
+    if not base.get("revision") and not base.get("allow_unpinned") and base.get("hf_repo"):   # no Hub source: nothing to pin
         errs.append("base_model.revision (immutable HF revision) is not set")
     if info.target.rsplit(".", 1)[-1] != base.expected_arch:
         errs.append(f"model family: target {info.target!r} is not {base.expected_arch}")
@@ -185,7 +187,10 @@ def validate_model(info: ModelInfo, base: DictConfig) -> list[str]:
     if want and sorted(want) != info.tokenizer_langs:
         errs.append(f"tokenizer sub-tokenizers {info.tokenizer_langs} != expected {sorted(want)}")
     if base.family not in contracts.FAMILIES:
-        errs.append(f"base_model.family must be core|flex, got {base.family!r}")
+        errs.append(f"base_model.family must be one of {'|'.join(contracts.FAMILIES)}, got {base.family!r}")
+    if base.family == "realtime":
+        from ..realtime.identity import config_problems
+        errs += [f"realtime model config: {x}" for x in config_problems(info.model_config)]
     if errs:
         raise ModelValidationError("; ".join(errs))
     return warns
