@@ -1,5 +1,23 @@
 # Changelog
 
+## Fix release 4 (unreleased)
+
+### Changed
+
+* **Full fine-tuning (`full_ft`) defaults are now the training recipe that produced the released model; not a tuned optimum.** Peak learning
+  rate 1e-5 in every tier (was 1e-6 `low`, 5e-5 `mid`, 1e-5 `high`), weight decay 1e-3 (was 0.01), gradient clipping off (`optim.grad_clip: 0`;
+  was 1.0), cosine to a `min_lr` of 1e-6 with warmup over 50 % of `max_steps` (was 3 to 10 %, minimum 10 % of the peak). AdamW betas (0.9, 0.98),
+  bf16 and nothing frozen are unchanged, and BatchNorm statistics stay frozen by default. These apply to `full_ft` only: the other modes keep
+  their learning rates (inferred starting values, not measured), weight decay 0.01 and clip 1.0. Recipes stay `calibrated: false`; the effect of
+  the new recipe on held-out WER was not measured. `optim.sched.min_lr` (absolute) is new; `optim.grad_clip: 0` now hands Lightning `None`.
+  A run resumed from an earlier release keeps its saved config.
+
+### Added
+
+* `itf export --average-top-k [K]` (opt-in): export the plain mean of the K (default 5) checkpoints of the run with the lowest monitored `val_wer`,
+  the release practice. The default export (last checkpoint) and the parity checks are unchanged.
+
+
 ## Fix release 3 (unreleased)
 
 ### Upgrading

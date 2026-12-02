@@ -329,10 +329,14 @@ default learning-rate recipes (`--recipe low|mid|high`; uncalibrated, see below)
 forgetting certification: [docs/finetune/forgetting.md](docs/finetune/forgetting.md). Not in v1: pseudo-labelling, LoRA, SLERP,
 EMA selection, automatic tokenizer extension.
 
-**The default recipes are not tuned.** The default learning rate is 5e-5 (`--recipe mid` with `adapter_linear`); every tier and regime has its own
-uncalibrated starting value in [docs/finetune/hyperparameters.md](docs/finetune/hyperparameters.md). Measured so far: with 5e-5 and `adapter_linear` on a real
-38 h Kannada training set, dev WER did not move in 400 optimizer steps (28.28 % to 28.30 %). That is one language and one data size, from a source
-(IndicVoices) the base model most likely saw in training, so it says little about the rate itself. Set `--set optim.lr=...` yourself and watch the validation metric.
+**The default recipes are not tuned.** `full_ft` is **the training recipe that produced the released model, not a tuned optimum** (Core and Flex: AdamW
+(0.9, 0.98), weight decay 1e-3, peak lr 1e-5, cosine to 1e-6 with warmup over half of the run, no gradient clipping, bf16, nothing frozen); its effect on
+held-out WER when fine-tuning on a small set is unmeasured. The learning rates of the other modes are **inferred starting values, not measured**: for
+example 5e-5 for `adapter_linear` in `--recipe mid`. Every tier and mode is in [docs/finetune/hyperparameters.md](docs/finetune/hyperparameters.md) and
+uncalibrated. Measured so far: with 5e-5 and `adapter_linear` on a real 38 h Kannada training set, dev WER did not move in 400 optimizer steps
+(28.28 % to 28.30 %). That is one language and one data size, and the base model most likely saw data like it in its own training, so it says little about the
+rate itself. Set `--set optim.lr=...` yourself and watch the validation metric. `itf export --average-top-k` optionally exports the mean of the five best
+checkpoints, the release practice.
 
 ## Fresh-user run (2026-11-19)
 
@@ -408,10 +412,10 @@ safetensors export is about 5 GB.
 
 **Data builder on real data** (run with an earlier release of the contracts package, released **core** tokenizer with hash verified, NeMo 3.1.0):
 
-* **290 real clips** (hi/ta/bn/mr/ur 40 each from voi_test, sd 40 from lattice, en 50 from svarah; rows with digits were sampled out
+* **290 real clips** (hi/ta/bn/mr/ur 40 each, sd 40, en 50, from public test sets; rows with digits were sampled out
   because core/native mode needs numbers as words): `itdb run` exit 0, attestation **PASS**. **279 kept, 11 quarantined (3.8%),
   0 rejected.** Decisions: pass 239, warn 40, quarantine 11. Quarantine reasons (rows overlap): `hard_clipping_quarantine` 5,
-  `clipping_run_fail` 5, `unexpected_script_run` 4, `script_purity_quarantine` 3. By language: sd 7/40 (genuinely clipped lattice
+  `clipping_run_fail` 5, `unexpected_script_run` 4, `script_purity_quarantine` 3. By language: sd 7/40 (genuinely clipped source
   audio), bn 2, hi 1, ur 1; en/ta/mr 0. The script quarantines are Latin code-switch words in native text (`code_switch_allowlist`
   would admit them). No threshold bug found.
 * **Why the default budgets are loose.** With the original tight budgets the same clean data FAILED the gate (`hard_clipping_warn`
@@ -496,11 +500,12 @@ Data builder ([full list](docs/data/known_limitations.md)):
 
 Fine-tuning:
 
-* **The shipped learning rates are uncalibrated starting values.** The default is 5e-5 (`--recipe mid`, `adapter_linear`). With it, dev WER on a real
+* **The shipped learning rates are uncalibrated.** `full_ft` is the training recipe that produced the released model (not a tuned optimum); the other modes
+  are inferred starting values, not measured, for example 5e-5 for `adapter_linear` (`--recipe mid`). With that, dev WER on a real
   38 h Kannada run did not move in 400 optimizer steps (28.28 % to 28.30 %; data the base model most likely saw in training). Watch the validation metric, run `itf certify` for forgetting, and set
   `--set optim.lr=...` yourself if needed. See [docs/finetune/hyperparameters.md](docs/finetune/hyperparameters.md).
 * **Full fine-tuning (`full_ft`) on one language is not recommended without multilingual replay data.** With Core on 38 h of Kannada-only data,
-  1,000 steps at the default 5e-5 made held-out Kannada WER about 1.8 to 1.9 points worse (35.70 to 37.49 and 37.64 in two runs). An earlier, larger loss on
+  1,000 steps at 5e-5 (the previous `full_ft` default, with weight decay 0.01 and clip 1.0; the current recipe has not been run on this data) made held-out Kannada WER about 1.8 to 1.9 points worse (35.70 to 37.49 and 37.64 in two runs). An earlier, larger loss on
   every language was a BatchNorm bug, fixed in fix release 2 (`train.batchnorm_stats`, see [docs/finetune/hyperparameters.md](docs/finetune/hyperparameters.md)).
   Run `itf certify` before using such a model.
 * The 24 GB claim is untested on a real 24 GB card (see "Measured peak GPU memory" for the emulation and the 16 GB laptop run).
