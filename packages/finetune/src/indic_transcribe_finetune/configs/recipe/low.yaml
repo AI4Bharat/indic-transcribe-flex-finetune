@@ -1,7 +1,10 @@
-# 1-10 h per language. TBD-calibrate.
+# Size tier: 1-10 h per language. UNCALIBRATED (calibrated: false).
+# full_ft: the training recipe that produced the released model; not a tuned optimum. Peak lr 1e-5 here; optimizer, weight decay,
+#   clipping and schedule are in regime/full_ft.yaml.
+# adapter_linear, decoder_only, encoder_frozen: inferred starting values, not measured.
 recipe: {size_tier: low, calibrated: false}
 recipe_table:
-  lr: {adapter_linear: 1.0e-4, decoder_only: 5.0e-6, encoder_frozen: 3.0e-6, full_ft: 1.0e-6}
+  lr: {adapter_linear: 1.0e-4, decoder_only: 5.0e-6, encoder_frozen: 3.0e-6, full_ft: 1.0e-5}
   warmup_ratio: 0.10
   max_steps: 8000
   val_check_interval: 100   # optimizer steps (converted to batches with preset.accum_grad_batches)
